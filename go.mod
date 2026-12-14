@@ -3,7 +3,7 @@ module github.com/TomTonic/filterlist
 go 1.26.12
 
 require (
-	github.com/TomTonic/rtcompare v0.8.2
+	github.com/TomTonic/rtcompare v0.8.3
 	github.com/coredns/caddy v1.1.4
 	github.com/coredns/coredns v1.15.0
 	github.com/fsnotify/fsnotify v1.10.1
