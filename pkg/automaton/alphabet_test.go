@@ -12,7 +12,7 @@ import (
 func TestRuneToIndexAllDNSChars(t *testing.T) {
 	// Every DNS char must map to a unique index in [0, AlphabetSize).
 	seen := make(map[byte]rune)
-	for _, r := range "abcdefghijklmnopqrstuvwxyz0123456789-." {
+	for _, r := range "abcdefghijklmnopqrstuvwxyz0123456789-._" {
 		idx := runeToIndex(r)
 		if idx == noAlphabetIndex || int(idx) >= AlphabetSize {
 			t.Fatalf("runeToIndex(%q) = %d, want [0,%d)", r, idx, AlphabetSize)
@@ -29,7 +29,7 @@ func TestRuneToIndexAllDNSChars(t *testing.T) {
 
 // TestRuneToIndexInvalid verifies that malformed query characters do not enter the DFA transition table in the automaton package by asserting that unsupported runes return noAlphabetIndex (0xFF).
 func TestRuneToIndexInvalid(t *testing.T) {
-	for _, r := range "ABCXYZ_!@#$%^&*() /\\\"'" {
+	for _, r := range "ABCXYZ!@#$%^&*() /\\\"'" {
 		if idx := runeToIndex(r); idx != noAlphabetIndex {
 			t.Errorf("runeToIndex(%q) = %d, want noAlphabetIndex", r, idx)
 		}

@@ -38,6 +38,7 @@ func FuzzParseLine(f *testing.F) {
 		".example.com^",
 		"-telemetry.example.com^",
 		"||*.*^",
+		"||_dns-sd._udp.example.com^",
 		"||münchen.de^",
 		"0.0.0.0 bücher.example.com",
 	}

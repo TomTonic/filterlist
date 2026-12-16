@@ -81,9 +81,9 @@ func (md *intermediateDFA) stateTrans(state int) []uint32 {
 // NFA states without allocating fresh slices on each call.
 //
 // The activeLiteralMask is a 64-bit bitmask tracking which alphabet slots
-// have at least one literal target. Because AlphabetSize == 38 < 64, every
+// have at least one literal target. Because AlphabetSize == 39 < 64, every
 // slot fits in one uint64, and iterating only set bits avoids scanning all
-// 38 slots when most are empty.
+// 39 slots when most are empty.
 type subsetTransitionScratch struct {
 	activeLiteralMask uint64
 	literalTargets    [AlphabetSize][]uint32

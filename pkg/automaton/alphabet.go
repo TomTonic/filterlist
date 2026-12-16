@@ -2,18 +2,19 @@ package automaton
 
 // AlphabetSize is the number of distinct characters in the DNS transition
 // alphabet: the 26 lowercase letters (a-z), 10 digits (0-9), hyphen ('-'),
-// and dot ('.').
+// dot ('.'), and underscore ('_'), which names such as _dmarc.example.com
+// contain (RFC 8553).
 //
 // Every runtime transition row and every intermediate state during
 // compilation is sized to exactly AlphabetSize slots, so changing this
-// constant reshapes the entire automaton. The value 38 keeps each
+// constant reshapes the entire automaton. The value 39 keeps each
 // transition row small and dense, which helps the DFA's flat tables remain
 // cache-friendly.
-const AlphabetSize = 38
+const AlphabetSize = 39
 
 // noAlphabetIndex is the sentinel returned by [runeToIndex] for characters
 // outside the DNS alphabet. Using 0xFF avoids collision with valid indexes
-// (0–37) while remaining a single-byte constant for cheap comparisons.
+// (0–38) while remaining a single-byte constant for cheap comparisons.
 const noAlphabetIndex byte = 0xFF
 
 // noTransitionState is the uint32 sentinel that marks "no transition" in the
@@ -23,7 +24,7 @@ const noAlphabetIndex byte = 0xFF
 const noTransitionState uint32 = 0xFFFFFFFF
 
 // dnsAlphabet lists all valid DNS characters in transition-index order.
-// Index 0–25 = 'a'–'z', 26–35 = '0'–'9', 36 = '-', 37 = '.'.
+// Index 0–25 = 'a'–'z', 26–35 = '0'–'9', 36 = '-', 37 = '.', 38 = '_'.
 var dnsAlphabet [AlphabetSize]rune
 
 func init() {
@@ -34,7 +35,7 @@ func init() {
 
 // runeToIndex maps a DNS character to its transition-array index.
 //
-// The r parameter must be a lowercase DNS character (a-z, 0-9, '-', or '.').
+// The r parameter must be a lowercase DNS character (a-z, 0-9, '-', '.', or '_').
 // Returns a byte in [0, [AlphabetSize]) for valid characters, or
 // [noAlphabetIndex] (0xFF) for anything outside the alphabet.
 //
@@ -51,6 +52,8 @@ func runeToIndex(r rune) byte {
 		return 36
 	case r == '.':
 		return 37
+	case r == '_':
+		return 38
 	default:
 		return noAlphabetIndex
 	}
@@ -71,6 +74,8 @@ func indexToRune(i int) rune {
 		return '-'
 	case i == 37:
 		return '.'
+	case i == 38:
+		return '_'
 	default:
 		return -1
 	}

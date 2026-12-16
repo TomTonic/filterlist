@@ -20,6 +20,7 @@ func init() {
 	}
 	byteIndex['-'] = 36
 	byteIndex['.'] = 37
+	byteIndex['_'] = 38
 }
 
 type ruleSpan struct {
