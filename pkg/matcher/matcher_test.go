@@ -426,6 +426,16 @@ func TestPartialNameRules(t *testing.T) {
 			noMatch: []string{"ads1.com", "x-ads1", "x-ads12.com"},
 		},
 		{
+			rule:    "||countly-",
+			match:   []string{"countly-x.example.com", "a.countly-x.com", "countly-x"},
+			noMatch: []string{"countly.com", "mycountly-x.com"},
+		},
+		{
+			rule:    "-ad123-",
+			match:   []string{"x-ad123-y.com", "a.x-ad123-y.example.com"},
+			noMatch: []string{"ad123-y.com", "x-ad123.com", "x-ad1234-y.com"},
+		},
+		{
 			rule:    "-telemetry.officeapps.live.com^",
 			match:   []string{"x-telemetry.officeapps.live.com", "a.x-telemetry.officeapps.live.com"},
 			noMatch: []string{"telemetry.officeapps.live.com", "officeapps.live.com", "x-telemetry.officeapps.live.com.example"},

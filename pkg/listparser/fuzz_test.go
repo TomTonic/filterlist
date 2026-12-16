@@ -35,6 +35,8 @@ func FuzzParseLine(f *testing.F) {
 		"||example.com/path^",
 		"||countly.",
 		"-ads1.",
+		"||countly-",
+		"-ad123-",
 		".example.com^",
 		"-telemetry.example.com^",
 		"||*.*^",

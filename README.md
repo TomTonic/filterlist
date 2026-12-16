@@ -123,8 +123,9 @@ The CLI is useful for validating large lists before deploying them into CoreDNS 
 | Exception | `@@\|\|example.com^` | Allow rule (used for allowlist entries; excluded from denylist) |
 | Wildcard | `\|\|*.ads.example.com^` | Block subdomain pattern (compiled into DFA) |
 | Open end | `\|\|countly.` | Block names in which the label `countly` is followed by further labels, such as `countly.com` or `x.countly.com` |
+| Open label | `\|\|countly-` | Block names with a label that starts with `countly-`, such as `countly-x.example.com` |
 | Open start | `.example.com^`, `-ads.example.com^` | Block names ending in that text: subdomains of `example.com` but not `example.com` itself, or `x-ads.example.com` |
-| Open start and end | `-ads1.` | Block names containing `-ads1.` |
+| Open start and end | `-ads1.`, `-ad123-` | Block names containing that text, such as `x-ads1.com` or `x-ad123-y.com` |
 | Hosts entry | `0.0.0.0 example.com` | Block via hosts format |
 
 Names in rules may contain underscores, as in `||_dns-sd._udp.home.arpa^`. A `*` matches any number of characters, including dots and underscores: `||ads*.example.com^` also blocks `ads1.foo.example.com`.
@@ -142,7 +143,7 @@ This project intentionally implements a strict, DNS-oriented subset of Adblock P
 | Basic host-based blocking rules | `\|\|example.com^`, `\|\|sub.example.com^` | Parsed into blocking domain patterns |
 | Exception rules | `@@\|\|example.com^`, `@@example.com` | Parsed into allow rules; allowlist wins over denylist |
 | Host wildcards | `\|\|*.ads.example.com^`, `\|\|ads*.example.com^` | Preserved as wildcard domain patterns |
-| Partial host names | `\|\|countly.`, `-ads1.`, `.example.com^`, `-ads.example.com^` | The open side becomes a wildcard: `countly.*`, `*-ads1.*`, `*.example.com`, `*-ads.example.com` |
+| Partial host names | `\|\|countly.`, `\|\|countly-`, `-ads1.`, `.example.com^`, `-ads.example.com^` | The open side becomes a wildcard: `countly.*`, `countly-*`, `*-ads1.*`, `*.example.com`, `*-ads.example.com` |
 | Hosts file entries | `0.0.0.0 example.com`, `127.0.0.1 example.com` | Parsed as blocking rules |
 | Selected no-op modifiers | `\|\|example.com^$important`, `\|\|example.com^$document`, `\|\|example.com^$all`, `\|\|example.com^$third-party` | Domain part is kept; modifier semantics are ignored |
 
