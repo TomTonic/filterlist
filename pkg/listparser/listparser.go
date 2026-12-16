@@ -5,7 +5,7 @@
 //   - Domain filters: "example.com", "||example.com^", "||sub.example.com^"
 //   - Exception rules: "@@||example.com^"
 //   - Wildcards: "||*.ads.example.com^", "ads*.example.com"
-//   - Partial names: "||countly.", "-ads1.", ".example.com^", "-ads.example.com^"
+//   - Partial names: "||countly.", "||countly-", "-ads1.", ".example.com^", "-ads.example.com^"
 //   - Hosts entries: "0.0.0.0 example.com", "127.0.0.1 example.com"
 //
 // Unsupported constructs (skipped; counted by reason in one warning per file,
@@ -449,12 +449,13 @@ func parseAdGuardPattern(s string) (string, error) {
 		}
 	}
 
-	if !hasAnchor && !strings.Contains(s, "*") && !strings.Contains(s, ".") {
+	expanded := expandPartialName(s, hasAnchor || hasStartAnchor, openEnd)
+	if !hasAnchor && !strings.ContainsAny(s, "*.") && !strings.HasSuffix(expanded, "*") {
 		// Single label without anchor — not useful as a domain filter
 		return "", skipf(skipInvalidName, "single label without anchor not supported: %s", s)
 	}
 
-	s = expandPartialName(s, hasAnchor || hasStartAnchor, openEnd)
+	s = expanded
 	if err := validatePatternRFC(s); err != nil {
 		return "", skipf(skipInvalidName, "invalid domain pattern %q: %w", truncate(s), err)
 	}
@@ -469,9 +470,12 @@ func parseAdGuardPattern(s string) (string, error) {
 //     ".example.com" becomes "*.example.com".
 //   - A trailing dot without end marker is followed by further labels:
 //     "||countly." becomes "countly.*".
+//   - A trailing hyphen without end marker is followed by the rest of the
+//     label: "||countly-" becomes "countly-*".
 //
-// An unanchored "example.com." stays unchanged and is rejected later: it is
-// more likely a fully qualified name than a rule for names containing it.
+// An unanchored "example.com." or "example-" stays unchanged and is rejected
+// later: the former is more likely a fully qualified name than a rule for names
+// containing it, and the latter is treated alike.
 // Patterns without a letter or digit also stay unchanged, because they would
 // match nearly every name.
 func expandPartialName(s string, anchored, openEnd bool) string {
@@ -480,7 +484,8 @@ func expandPartialName(s string, anchored, openEnd bool) string {
 	}
 
 	startsInside := !anchored && (s[0] == '.' || s[0] == '-')
-	if openEnd && strings.HasSuffix(s, ".") && (anchored || startsInside || s[0] == '*') {
+	endsInside := openEnd && (s[len(s)-1] == '.' || s[len(s)-1] == '-')
+	if endsInside && (anchored || startsInside || s[0] == '*') {
 		s += "*"
 	}
 	if startsInside {
