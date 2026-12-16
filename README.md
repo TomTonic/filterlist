@@ -200,7 +200,7 @@ Those tests assert that:
   - **Allowlist directories** by default compile only `@@`-prefixed rules (AdGuard semantics: `@@` = allow). Write `@@||safe.example.com^` to allowlist a domain.
   - With `invert_allowlist`, allowlist directories compile non-`@@` rules instead, so you can write `||safe.example.com^` to allowlist a domain.
 - Startup stays fail-open if configured directories are unreadable, empty, or contain only unsupported rules.
-- Every initial load and hot-reload writes a detailed compile summary to the CoreDNS log, including directory, outcome, rule count, state count, duration, and any error.
+- Every initial load and hot-reload writes a detailed compile summary to the CoreDNS log, including directory, outcome, rule count, state count, number of failed files, duration, and any error. The outcome is `status=partial` (logged as a warning) instead of `status=ready` when at least one list file could not be loaded; the rules of the other files are active.
 - `action nxdomain` returns NXDOMAIN for blocked queries, with an authority-section SOA so resolvers can negative-cache the answer (RFC 2308).
 - `action refuse` returns REFUSED for blocked queries. REFUSED is a hard rejection rather than a statement about the name, so it carries no answer and no SOA.
 - `action nullip` returns synthetic answers steering clients to the sinkhole across all query types:
@@ -212,7 +212,7 @@ Those tests assert that:
 - `ttl` sets the TTL of `nullip` answers and, for every action, the negative-caching lifetime (SOA TTL/Minimum) of NXDOMAIN and NODATA responses. Defaults to `3600` when unset.
 - `debounce`, `max_states`, and `compile_timeout` are operational safeguards for large or volatile filter sets.
 - `max_states 0` disables DFA state capping for wildcard compilation. The plugin logs a warning at startup when uncapped mode is configured.
-- List parser safety limits are enforced per file: maximum physical line length is `8192` bytes and maximum line count is `200000`. Files exceeding those limits are rejected and logged.
+- List parser safety limits are enforced per file: maximum physical line length is `8192` bytes and maximum line count is `2000000`. Files exceeding those limits are rejected and logged.
 - `log_queries` enables per-query log lines showing the outcome (allowlisted, forwarded, blocked), the matching list, the queried name, the source file and line number, and the original rule pattern. Useful for monitoring which queries are blocked and tuning custom allow/deny lists. The output appears at the `[INFO]` level in the CoreDNS log. Internal events such as raw filesystem notifications and DFA compile progress are logged at `[DEBUG]` level and only appear when CoreDNS is started with `--debug`.
 - `debug` is a deprecated alias for `log_queries` and is accepted for backwards compatibility. Prefer `log_queries` in new Corefiles.
 - `deny_non_allowlisted on` enables deny-by-default mode: every query that is not explicitly matched by the allowlist is blocked in the denylist phase, before the denylist matcher is consulted. Requires at least one configured allowlist to be useful. Default is `off`.

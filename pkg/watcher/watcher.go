@@ -86,6 +86,7 @@ const (
 	compileStatusDisabled     compileStatus = "disabled"
 	compileStatusEmpty        compileStatus = "empty"
 	compileStatusReady        compileStatus = "ready"
+	compileStatusPartial      compileStatus = "partial" // at least one list file failed to load
 	compileStatusLoadError    compileStatus = "load_error"
 	compileStatusCompileError compileStatus = "compile_error"
 )
@@ -97,8 +98,11 @@ type compileReport struct {
 	Status     compileStatus
 	RuleCount  int
 	StateCount int
-	Duration   time.Duration
-	Err        error
+	// FailedFiles counts list files that could not be loaded and are missing
+	// from the compiled rule set.
+	FailedFiles int
+	Duration    time.Duration
+	Err         error
 }
 
 // defaults applies operational fallback values when callers leave fields empty.
@@ -449,7 +453,7 @@ func (w *dirWatcher) compileDir(dir, label string) (Snapshot, compileReport) {
 	}
 
 	logger := filterlistLogger{w.cfg.Logger}
-	rules, err := blockloader.LoadDirectory(dir, &logger)
+	loaded, err := blockloader.LoadDirectoryResult(dir, &logger)
 	if err != nil {
 		report.Status = compileStatusLoadError
 		report.Duration = time.Since(started)
@@ -458,10 +462,11 @@ func (w *dirWatcher) compileDir(dir, label string) (Snapshot, compileReport) {
 		return Snapshot{}, report
 	}
 
-	rules = filterRulesForList(rules, label, w.cfg.InvertAllowlist)
+	report.FailedFiles = loaded.FailedFiles
+	rules := filterRulesForList(loaded.Rules, label, w.cfg.InvertAllowlist)
 
 	if len(rules) == 0 {
-		report.Status = compileStatusEmpty
+		report.Status = completedStatus(compileStatusEmpty, loaded.FailedFiles)
 		report.Duration = time.Since(started)
 		w.logCompileReport(&report)
 		return Snapshot{}, report
@@ -485,7 +490,7 @@ func (w *dirWatcher) compileDir(dir, label string) (Snapshot, compileReport) {
 		return Snapshot{}, report
 	}
 
-	report.Status = compileStatusReady
+	report.Status = completedStatus(compileStatusReady, loaded.FailedFiles)
 	report.StateCount = m.StateCount()
 	w.logCompileReport(&report)
 
@@ -496,9 +501,19 @@ func (w *dirWatcher) compileDir(dir, label string) (Snapshot, compileReport) {
 	return Snapshot{Matcher: m, RuleCount: len(rules), StateCount: m.StateCount(), Sources: ruleSources(rules), Patterns: rulePatterns(rules)}, report
 }
 
+// completedStatus downgrades a successful status to partial when list files are
+// missing from the rule set, so operators do not mistake it for a full load.
+func completedStatus(status compileStatus, failedFiles int) compileStatus {
+	if failedFiles > 0 {
+		return compileStatusPartial
+	}
+	return status
+}
+
 // logCompileReport emits one structured summary line for every compile attempt.
+// Incomplete results are logged at warning level, failures at error level.
 func (w *dirWatcher) logCompileReport(report *compileReport) {
-	msg := "watcher: compile summary label=%s dir=%s status=%s rules=%d states=%d duration=%v"
+	msg := "watcher: compile summary label=%s dir=%s status=%s rules=%d states=%d failed_files=%d duration=%v"
 	if report.Err != nil {
 		w.cfg.Logger.Errorf(
 			msg+" error=%v",
@@ -507,19 +522,25 @@ func (w *dirWatcher) logCompileReport(report *compileReport) {
 			report.Status,
 			report.RuleCount,
 			report.StateCount,
+			report.FailedFiles,
 			report.Duration,
 			report.Err,
 		)
 		return
 	}
 
-	w.cfg.Logger.Infof(
+	logf := w.cfg.Logger.Infof
+	if report.Status == compileStatusPartial {
+		logf = w.cfg.Logger.Warnf
+	}
+	logf(
 		msg,
 		report.Label,
 		report.Dir,
 		report.Status,
 		report.RuleCount,
 		report.StateCount,
+		report.FailedFiles,
 		report.Duration,
 	)
 }
