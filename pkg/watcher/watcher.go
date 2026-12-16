@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -147,6 +148,7 @@ func Start(cfg *Config) (stop func() error, err error) {
 		cancel:            cancel,
 		watchTargets:      configuredWatchTargets(cfg.AllowlistDir, cfg.DenylistDir),
 		watched:           make(map[string]bool, 2),
+		watchedInfo:       make(map[string]os.FileInfo, 2),
 		watchPendingError: make(map[string]bool, 2),
 	}
 
@@ -195,6 +197,7 @@ type dirWatcher struct {
 
 	watchTargets      []string
 	watched           map[string]bool
+	watchedInfo       map[string]os.FileInfo // identity of each directory when its watch was added
 	watchPendingError map[string]bool
 
 	mu     sync.Mutex // protects compileDir calls
@@ -272,6 +275,7 @@ func (w *dirWatcher) loop() {
 			w.rebuild("denylist")
 
 		case <-retryTicker.C:
+			w.detectReplacedDirs()
 			w.retryMissingWatches()
 
 		case err, ok := <-w.fsw.Errors:
@@ -322,7 +326,13 @@ func (w *dirWatcher) tryAddWatch(dir string) {
 		return
 	}
 	wasPending := w.watchPendingError[clean]
-	if err := w.fsw.Add(clean); err != nil {
+	// Stat before adding the watch: if the directory is replaced in between,
+	// detectReplacedDirs notices the difference on the next tick.
+	info, err := os.Stat(clean)
+	if err == nil {
+		err = w.fsw.Add(clean)
+	}
+	if err != nil {
 		w.cfg.Logger.Warnf("watcher: cannot watch %s: %v (will retry)", clean, err)
 		w.watchPendingError[clean] = true
 		w.watched[clean] = false
@@ -333,6 +343,7 @@ func (w *dirWatcher) tryAddWatch(dir string) {
 	// noisy output during normal operation.
 	w.watchPendingError[clean] = false
 	w.watched[clean] = true
+	w.watchedInfo[clean] = info
 
 	// If this add succeeds but was previously failing, trigger an async
 	// rebuild so any pre-existing files are picked up even if no create
@@ -368,29 +379,55 @@ func (w *dirWatcher) retryMissingWatches() {
 	}
 }
 
-// handleWatchEvent marks a configured directory watch as lost after rename/remove.
+// detectReplacedDirs marks watches as lost whose path no longer refers to the
+// directory being watched. The kernel delays the delete event of a directory
+// that another process still holds open, so events alone do not reveal that it
+// was removed or replaced.
+func (w *dirWatcher) detectReplacedDirs() {
+	for _, dir := range w.watchTargets {
+		if !w.watched[dir] {
+			continue
+		}
+		info, err := os.Stat(dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			continue // possibly transient, the watch itself may still be fine
+		}
+		if err == nil && os.SameFile(info, w.watchedInfo[dir]) {
+			continue
+		}
+		// Drop the watch on the old directory so its late events are ignored.
+		if err := w.fsw.Remove(dir); err != nil && !errors.Is(err, fsnotify.ErrNonExistentWatch) {
+			w.cfg.Logger.Debugf("watcher: remove stale watch on %s: %v", dir, err)
+		}
+		w.markWatchLost(dir)
+	}
+}
+
+// handleWatchEvent marks a configured directory watch as lost after the
+// directory itself was renamed or removed. Events for files inside it do not
+// affect the watch; they only start the debounced rebuild.
 func (w *dirWatcher) handleWatchEvent(event fsnotify.Event) {
 	if event.Op&(fsnotify.Remove|fsnotify.Rename) == 0 {
 		return
 	}
 
-	// If the removed/renamed path is the watched directory or any of its
-	// descendants, mark the configured target as lost so retry logic can
-	// re-establish the watch when the directory reappears.
 	cleanEvent := filepath.Clean(event.Name)
 	for _, target := range w.watchTargets {
-		if isUnder(cleanEvent, target) {
-			if w.watched[target] {
-				w.watched[target] = false
-				w.watchPendingError[target] = true
-				w.cfg.Logger.Warnf("watcher: lost watch on %s (will retry)", target)
-			} else if !w.watchPendingError[target] {
-				// Mark pending if we weren't already tracking an error.
-				w.watchPendingError[target] = true
-				w.cfg.Logger.Warnf("watcher: detected potential lost watch for %s (will retry)", target)
-			}
+		if cleanEvent == target {
+			w.markWatchLost(target)
 		}
 	}
+}
+
+// markWatchLost records that target needs a new watch, so that the retry logic
+// re-establishes it when the directory reappears.
+func (w *dirWatcher) markWatchLost(target string) {
+	if !w.watched[target] {
+		return
+	}
+	w.watched[target] = false
+	w.watchPendingError[target] = true
+	w.cfg.Logger.Warnf("watcher: lost watch on %s (will retry)", target)
 }
 
 // rebuild recompiles one filter direction and publishes the result.

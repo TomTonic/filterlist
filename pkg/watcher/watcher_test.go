@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -36,6 +37,18 @@ func (l *testLogger) contains(part string) bool {
 	}
 
 	return false
+}
+
+func (l *testLogger) count(part string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, msg := range l.msgs {
+		if strings.Contains(msg, part) {
+			n++
+		}
+	}
+	return n
 }
 
 // TestStartAndStop verifies that operators get an initial compiled denylist and
@@ -712,4 +725,150 @@ func TestWatcherRecoversOnDeleteAndRecreate(t *testing.T) {
 	}
 	logger.mu.Unlock()
 	t.Fatal("expected watcher to recover and compile new rules after delete+recreate")
+}
+
+// TestFileChangeInWatchedDirRebuildsOnce verifies that updating a block list
+// costs a single reload and does not alarm the operator with a warning.
+//
+// This test covers how the watcher package tells file events inside a watched
+// directory from the loss of the directory itself.
+//
+// It asserts that replacing a list by rename, as atomic writers do, and
+// removing a list each cause exactly one rebuild and no lost-watch message.
+func TestFileChangeInWatchedDirRebuildsOnce(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(dir string) error
+		want   string // log line of the compile that must follow
+	}{
+		{"rebuilds once when a list is replaced by rename", func(dir string) error {
+			tmp := filepath.Join(dir, ".websyncd-123")
+			if err := os.WriteFile(tmp, []byte("||b.example^\n||c.example^\n||d.example^\n"), 0o600); err != nil {
+				return err
+			}
+			return os.Rename(tmp, filepath.Join(dir, "list.txt"))
+		}, "rules=4"},
+		{"rebuilds once when a list is removed", func(dir string) error {
+			return os.Remove(filepath.Join(dir, "list.txt"))
+		}, "rules=1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, rules := range map[string]string{
+				"list.txt":  "||a.example^\n",
+				"other.txt": "||other.example^\n",
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(rules), 0o600); err != nil {
+					t.Fatalf("WriteFile error: %v", err)
+				}
+			}
+			logger := &testLogger{}
+			startDenylistWatcher(t, dir, logger)
+
+			if err := tt.change(dir); err != nil {
+				t.Fatalf("change error: %v", err)
+			}
+			// Longer than the debounce plus several watch retry intervals, so
+			// that a superfluous second rebuild would be seen.
+			time.Sleep(1200 * time.Millisecond)
+
+			if got := logger.count("rebuilding denylist"); got != 1 {
+				t.Errorf("got %d rebuilds, want 1", got)
+			}
+			if !logger.contains(tt.want) {
+				t.Errorf("expected compile summary with %s", tt.want)
+			}
+			if logger.contains("lost watch") {
+				t.Error("unexpected lost-watch message")
+			}
+		})
+	}
+}
+
+// TestWatcherRecoversWhenDirectoryIsReplaced verifies that block list updates
+// keep working after an operator replaces the whole list directory.
+//
+// This test covers lost-watch detection and recovery in the watcher package.
+//
+// It asserts that the watcher picks up the new directory after the old one was
+// renamed, or was removed while another process (such as a shell) was still
+// using it, and that later file changes are noticed as well.
+func TestWatcherRecoversWhenDirectoryIsReplaced(t *testing.T) {
+	tests := []struct {
+		name     string
+		holdOpen bool
+		discard  func(dir string) error
+	}{
+		{"recovers after rename", false, func(dir string) error { return os.Rename(dir, dir+".old") }},
+		{"recovers after removal of a directory in use", true, os.RemoveAll},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.holdOpen && runtime.GOOS == "windows" {
+				t.Skip("directories in use cannot be removed on Windows")
+			}
+			dir := filepath.Join(t.TempDir(), "denylist")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatalf("Mkdir error: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "old.txt"), []byte("||a.example^\n"), 0o600); err != nil {
+				t.Fatalf("WriteFile error: %v", err)
+			}
+			logger := &testLogger{}
+			startDenylistWatcher(t, dir, logger)
+
+			if tt.holdOpen {
+				held, err := os.Open(filepath.Clean(dir))
+				if err != nil {
+					t.Fatalf("Open error: %v", err)
+				}
+				defer func() { _ = held.Close() }()
+			}
+			if err := tt.discard(dir); err != nil {
+				t.Fatalf("discard error: %v", err)
+			}
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatalf("Mkdir error: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("||b.example^\n||c.example^\n"), 0o600); err != nil {
+				t.Fatalf("WriteFile error: %v", err)
+			}
+			waitForLog(t, logger, "lost watch")
+			waitForLog(t, logger, "rules=2")
+
+			// The new directory must be watched, not just loaded once.
+			if err := os.WriteFile(filepath.Join(dir, "more.txt"), []byte("||d.example^\n"), 0o600); err != nil {
+				t.Fatalf("WriteFile error: %v", err)
+			}
+			waitForLog(t, logger, "rules=3")
+		})
+	}
+}
+
+// startDenylistWatcher runs a watcher on dir for the duration of the test.
+func startDenylistWatcher(t *testing.T, dir string, logger Logger) {
+	t.Helper()
+	stop, err := Start(&Config{DenylistDir: dir, Debounce: 50 * time.Millisecond, Logger: logger})
+	if err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	t.Cleanup(func() {
+		if stopErr := stop(); stopErr != nil {
+			t.Errorf("stop error: %v", stopErr)
+		}
+	})
+}
+
+// waitForLog fails the test if no message containing part is logged in time.
+func waitForLog(t *testing.T, logger *testLogger, part string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if logger.contains(part) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("log message %q not seen", part)
 }
