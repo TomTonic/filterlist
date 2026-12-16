@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TomTonic/filterlist/internal/benchfixture"
 	"github.com/TomTonic/filterlist/pkg/listparser"
 )
 
@@ -124,7 +125,7 @@ func loadProfilePatterns(t *testing.T) []Pattern {
 			t.Fatalf("ParseFile(%s): %v", p, err)
 		}
 		for _, r := range parsed {
-			if !r.IsAllow && strings.Contains(r.Pattern, "*") {
+			if !r.IsAllow && strings.Contains(r.Pattern, "*") && benchfixture.IsClosedPattern(r.Pattern) {
 				if len(patterns) > int(^uint32(0)) {
 					t.Fatal("too many wildcard patterns for uint32 rule IDs")
 				}

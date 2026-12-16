@@ -5,6 +5,7 @@
 //   - Domain filters: "example.com", "||example.com^", "||sub.example.com^"
 //   - Exception rules: "@@||example.com^"
 //   - Wildcards: "||*.ads.example.com^", "ads*.example.com"
+//   - Partial names: "||countly.", "-ads1.", ".example.com^", "-ads.example.com^"
 //   - Hosts entries: "0.0.0.0 example.com", "127.0.0.1 example.com"
 //
 // Unsupported constructs (logged and skipped):
@@ -295,20 +296,28 @@ func parseAdGuardPattern(s string) (string, error) {
 	}
 
 	// Strip leading || (domain anchor)
-	hasAnchor := false
+	hasAnchor, hasStartAnchor := false, false
 	if strings.HasPrefix(s, "||") {
 		hasAnchor = true
 		s = s[2:]
 	}
 
 	// Strip leading | (start anchor) — less common but valid
-	s = strings.TrimPrefix(s, "|")
+	if strings.HasPrefix(s, "|") {
+		hasStartAnchor = true
+		s = s[1:]
+	}
 
 	// Strip trailing ^ (separator) and | (end anchor)
-	s = strings.TrimRight(s, "^|")
+	body := strings.TrimRight(s, "^|")
+	openEnd := len(body) == len(s)
+	s = body
 
 	// Strip leading/trailing wildcards that are purely cosmetic trailing wildcards
 	s = strings.TrimRight(s, "*")
+	if len(s) < len(body) {
+		openEnd = true
+	}
 	// Strip leading * only if preceded by nothing (bare leading wildcard is kept)
 	// We keep leading * because it means "match any subdomain prefix"
 
@@ -346,11 +355,39 @@ func parseAdGuardPattern(s string) (string, error) {
 		return "", fmt.Errorf("single label without anchor not supported: %s", s)
 	}
 
+	s = expandPartialName(s, hasAnchor || hasStartAnchor, openEnd)
 	if err := validatePatternRFC(s); err != nil {
 		return "", fmt.Errorf("invalid domain pattern %q: %w", truncate(s), err)
 	}
 
 	return s, nil
+}
+
+// expandPartialName adds the wildcards implied by a rule that names only part
+// of a domain, because the matcher compares whole names:
+//
+//   - An unanchored leading dot or hyphen continues a longer name:
+//     ".example.com" becomes "*.example.com".
+//   - A trailing dot without end marker is followed by further labels:
+//     "||countly." becomes "countly.*".
+//
+// An unanchored "example.com." stays unchanged and is rejected later: it is
+// more likely a fully qualified name than a rule for names containing it.
+// Patterns without a letter or digit also stay unchanged, because they would
+// match nearly every name.
+func expandPartialName(s string, anchored, openEnd bool) string {
+	if !strings.ContainsFunc(s, func(r rune) bool { return isDNSChar(r) && r != '.' && r != '-' }) {
+		return s
+	}
+
+	startsInside := !anchored && (s[0] == '.' || s[0] == '-')
+	if openEnd && strings.HasSuffix(s, ".") && (anchored || startsInside || s[0] == '*') {
+		s += "*"
+	}
+	if startsInside {
+		s = "*" + s
+	}
+	return s
 }
 
 // containsUnsupportedModifier checks a modifier string for constructs we can't handle.

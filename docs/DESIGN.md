@@ -20,8 +20,8 @@ This split keeps compilation fast and memory bounded for lists that are
 dominated by literal entries, while retaining full wildcard support through the
 DFA path.
 
-When `matcher_mode dfa` is enabled, the plugin compiles every rule into a
-single DFA instead. All patterns are stored in reversed byte order and matched
+When `matcher_mode dfa` is enabled, the plugin compiles every rule through the
+automaton instead. All patterns are stored in reversed byte order and matched
 through `DFA.MatchDomain`, which walks the query name backwards and accepts at
 DNS label boundaries. This naturally preserves `||domain^` anchoring semantics
 for both literal and wildcard rules without generating extra patterns.
@@ -252,12 +252,28 @@ The matcher pipeline depends on `matcher_mode`:
 
 - In `dfa` mode:
 
-  - All patterns (literal and wildcard) are reversed and compiled into a
-    single DFA. `DFA.MatchDomain` provides the same `||domain^` anchoring
+  - All patterns (literal and wildcard) are reversed and compiled through the
+    automaton. `DFA.MatchDomain` provides the same `||domain^` anchoring
     semantics without generating extra variant patterns.
   - This can reduce request-path lookup time, but it increases compile work
     during startup and hot reloads because every literal rule now participates
     in the automaton pipeline.
+
+In both modes, the patterns are split into up to three DFAs:
+
+| DFA | Example | Accepted |
+|-----|---------|----------|
+| closed patterns | `ads*.example.com` | at label boundaries |
+| open end only | `countly.*` | at label boundaries |
+| open start | `*-ads.example.com`, `*-ads1.*` | at any position |
+
+In one common DFA, these groups multiply each other's states: with the partial
+names of the AdGuard DNS filter (`||countly.`, `-ads1.`, `.example.com^`), it
+exceeds three million states, while the separate DFAs have about 21,000 in
+total. The leading `*` is not compiled at all; `DFA.MatchSuffix` accepts such
+patterns at any position of the name instead. Otherwise the DFA would have to
+remember which of them it has already seen. `max_states` and `compile_timeout`
+apply to all DFAs of a directory together.
 
 That internal pipeline is useful to know, but the externally visible contract
 is simpler: a directory compile either yields a new immutable snapshot or the
@@ -341,7 +357,7 @@ This is why the snapshot contains more than just the matcher pointer.
 
 | Parameter | Default | Purpose |
 |-----------|---------|---------|
-| `max_states` | 200000 | Bounds wildcard DFA size to limit memory growth |
+| `max_states` | 200000 | Bounds the total size of the wildcard DFAs to limit memory growth |
 | `compile_timeout` | `30s` | Bounds per-directory compile time |
 | `debounce` | `300ms` | Coalesces bursts of file changes |
 | parser max line length | `8192` bytes | Bounds per-line parse memory and rejects oversized lines |

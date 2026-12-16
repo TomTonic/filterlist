@@ -29,6 +29,9 @@
 // caused exponential DFA state growth when the pattern already contained
 // wildcards.
 //
+// Patterns with a leading '*' are better compiled without it and queried
+// through [DFA.MatchSuffix], which accepts at any position of the name.
+//
 // # Performance Design
 //
 // Every design choice in the runtime [DFA] favors O(n) match-time performance:

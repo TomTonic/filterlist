@@ -104,6 +104,14 @@ func ReversedPattern(pattern string) string {
 	return string(b)
 }
 
+// IsClosedPattern reports whether pattern neither starts nor ends with '*'.
+// The matcher compiles only such patterns into its main DFA and open ones
+// separately. Callers that compile one DFA from the result of [DenylistRules]
+// must filter it with this function, or the DFA grows beyond available memory.
+func IsClosedPattern(pattern string) bool {
+	return !strings.HasPrefix(pattern, "*") && !strings.HasSuffix(pattern, "*")
+}
+
 // TopDomains returns the domain names of the bundled Cloudflare Radar top
 // one million list, in rank order, without the header row.
 //
