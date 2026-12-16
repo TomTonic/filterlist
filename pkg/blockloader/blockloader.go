@@ -14,7 +14,7 @@ import (
 //
 // The dir parameter must point at a single directory and is scanned
 // non-recursively. The logger parameter may be nil and receives warnings for
-// unreadable files or skipped parse issues. LoadDirectory returns the combined
+// unreadable files and one summary per file with skipped rules. LoadDirectory returns the combined
 // rule slice for all supported files, or an error when the directory itself
 // cannot be read. Callers typically use it during startup and hot reloads
 // before compiling the resulting rules into DFAs.

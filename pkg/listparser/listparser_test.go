@@ -118,6 +118,10 @@ func TestParseLineHostsSkipLocalhost(t *testing.T) {
 		"127.0.0.1 localhost",
 		"0.0.0.0 localhost.localdomain",
 		"::1 ip6-localhost",
+		"255.255.255.255 broadcasthost",
+		"ff00::0 ip6-localnet",
+		"ff02::1 ip6-allnodes",
+		"ff02::3 ip6-allhosts",
 	}
 	for _, line := range lines {
 		_, err := ParseLine(line)
@@ -147,6 +151,121 @@ func TestParseLineUnsupported(t *testing.T) {
 	}
 }
 
+// TestParseLineReportsSkipReason verifies that users learn the actual reason
+// why a rule of their block list is not active.
+//
+// This test covers the classification of unsupported rules in the listparser
+// package.
+//
+// It asserts the reason for rules of real lists that were once misreported,
+// and for one rule of every other kind.
+func TestParseLineReportsSkipReason(t *testing.T) {
+	tests := []struct {
+		line string
+		want skipReason
+	}{
+		{`/^139\.45\.197\.2(4[0-9]|5[0-4])/`, skipRegex},
+		{`/^anon1.gt\d{6}.com$/`, skipRegex},
+		{`/^ads\./$important`, skipRegex},
+		{`@@/\.(gif|png)#(\/ad-)/`, skipRegex},
+		{"/ads/banner", skipPath},
+		{"||example.com/path^", skipPath},
+		{"://example.com/path", skipPath},
+		{"||example.com^$script", skipModifier},
+		{"example.com##.banner", skipNonNetwork},
+		{"192.168.1.5 nas.example.com", skipHostsIP},
+		{"0.0.0.0 exam_ple.com", skipInvalidName},
+		{"||exam!ple.com^", skipInvalidName},
+		{"ads", skipInvalidName},
+	}
+	for _, tt := range tests {
+		t.Run(tt.line, func(t *testing.T) {
+			_, err := ParseLine(tt.line)
+			if err == nil || errors.Is(err, errSkip) {
+				t.Fatalf("ParseLine(%q) error = %v, want a parse error", tt.line, err)
+			}
+			if got := reasonOf(err); got != tt.want {
+				t.Errorf("ParseLine(%q) reason = %q, want %q", tt.line, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestParseLineSchemeAnchor verifies that users get the blocking of rules that
+// anchor a host name with "://", as the AdGuard DNS filter contains them.
+//
+// This test covers the pattern normalization of the listparser package.
+//
+// It asserts that such rules become ordinary host rules.
+func TestParseLineSchemeAnchor(t *testing.T) {
+	tests := []struct {
+		line    string
+		pattern string
+	}{
+		{"://mine.torrent.pw^", "mine.torrent.pw"},
+		{"://*.a-akamaihd.com^", "*.a-akamaihd.com"},
+		{"@@://good.example.com^", "good.example.com"},
+	}
+	for _, tt := range tests {
+		rule, err := ParseLine(tt.line)
+		if err != nil || rule.Pattern != tt.pattern {
+			t.Errorf("ParseLine(%q) = %q, %v; want %q", tt.line, rule.Pattern, err, tt.pattern)
+		}
+	}
+}
+
+// TestParseFileSummarizesSkippedRules verifies that users see one line per list
+// in the log, so that important messages are not lost among hundreds of them.
+//
+// This test covers the logging of ParseFile in the listparser package.
+//
+// It asserts a single warning that counts skipped rules by reason, the most
+// frequent first, one debug message per rule, and silence for a clean file.
+func TestParseFileSummarizesSkippedRules(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		warning   string // expected end of the only warning, empty for none
+		wantDebug int
+	}{
+		{
+			name:      "summarizes skipped rules by reason",
+			content:   "||ok.example^\n/ads/banner\n/ads[0-9]/\n/track[0-9]/\n",
+			warning:   "skipped 3 unsupported or invalid rules (regular expression: 2, path-based rule: 1)",
+			wantDebug: 3,
+		},
+		{
+			name:    "stays silent when nothing was skipped",
+			content: "! comment\n||ok.example^\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "list.txt")
+			if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var warnings, debugs []string
+			logger := &testLogger{
+				warnFunc:  func(f string, a ...interface{}) { warnings = append(warnings, fmt.Sprintf(f, a...)) },
+				debugFunc: func(f string, a ...interface{}) { debugs = append(debugs, fmt.Sprintf(f, a...)) },
+			}
+			if _, err := ParseFile(path, logger); err != nil {
+				t.Fatalf("ParseFile error: %v", err)
+			}
+			switch {
+			case tt.warning == "" && len(warnings) != 0:
+				t.Errorf("unexpected warnings: %v", warnings)
+			case tt.warning != "" && (len(warnings) != 1 || !strings.HasSuffix(warnings[0], tt.warning)):
+				t.Errorf("warnings = %v, want one ending in %q", warnings, tt.warning)
+			}
+			if len(debugs) != tt.wantDebug {
+				t.Errorf("got %d debug messages, want %d: %v", len(debugs), tt.wantDebug, debugs)
+			}
+		})
+	}
+}
+
 // TestParseLineBareCosmeticRulesSkipped verifies that browser-only cosmetic rules are ignored instead of misparsed as DNS policy in the filterlist parser by asserting that cosmetic syntax is rejected.
 func TestParseLineBareCosmeticRulesSkipped(t *testing.T) {
 	// Bare cosmetic rules starting with # are silently skipped (irrelevant for DNS).
@@ -164,12 +283,12 @@ func TestParseLineBareCosmeticRulesSkipped(t *testing.T) {
 	}
 }
 
-// TestParseFileEasyListGermanyLogsUnsupportedNonNetworkRules verifies that users importing real EasyList Germany data get warnings for unsupported non-network syntax in the filterlist package by asserting that such constructs are logged.
+// TestParseFileEasyListGermanyLogsUnsupportedNonNetworkRules verifies that users importing real EasyList Germany data can look up unsupported non-network syntax in the filterlist package by asserting that such constructs are logged at debug level.
 func TestParseFileEasyListGermanyLogsUnsupportedNonNetworkRules(t *testing.T) {
 	path := filepath.Join("..", "..", "testdata", "filterlists", "easylistgermany_example.txt")
 
 	var warnings []string
-	logger := &testLogger{warnFunc: func(format string, args ...interface{}) {
+	logger := &testLogger{debugFunc: func(format string, args ...interface{}) {
 		warnings = append(warnings, fmt.Sprintf(format, args...))
 	}}
 
@@ -182,7 +301,7 @@ func TestParseFileEasyListGermanyLogsUnsupportedNonNetworkRules(t *testing.T) {
 	}
 
 	// Bare cosmetic rules starting with # are silently skipped for DNS (no warning).
-	// Domain-prefixed cosmetic rules still produce warnings.
+	// Domain-prefixed cosmetic rules are logged.
 	assertContainsWarning(t, warnings, "unsupported non-network rule: ping-timeout.de#@##Advertisements")
 	assertContainsWarning(t, warnings, "unsupported modifier in rule: @@||windowspro.de^$~third-party,xmlhttprequest")
 	assertContainsPattern(t, rules, "adnx.de")
@@ -197,7 +316,7 @@ func TestParseFileAdGuardExampleRecognizesSupportedNetworkRules(t *testing.T) {
 	path := filepath.Join("..", "..", "testdata", "filterlists", "Adguard_filter_example.txt")
 
 	var warnings []string
-	logger := &testLogger{warnFunc: func(format string, args ...interface{}) {
+	logger := &testLogger{debugFunc: func(format string, args ...interface{}) {
 		warnings = append(warnings, fmt.Sprintf(format, args...))
 	}}
 
@@ -778,7 +897,14 @@ func TestToASCII(t *testing.T) {
 }
 
 type testLogger struct {
-	warnFunc func(format string, args ...interface{})
+	warnFunc  func(format string, args ...interface{})
+	debugFunc func(format string, args ...interface{})
+}
+
+func (l *testLogger) Debugf(format string, args ...interface{}) {
+	if l.debugFunc != nil {
+		l.debugFunc(format, args...)
+	}
 }
 
 func (l *testLogger) Warnf(format string, args ...interface{}) {

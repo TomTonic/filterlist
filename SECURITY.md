@@ -19,8 +19,8 @@ fix or mitigation within 7 days for critical issues.
 	converted to ASCII punycode before compilation
 - Parsed domains are validated against DNS host label constraints (label
 	boundaries, label length, and allowed character set)
-- Invalid rules are skipped with explicit warning logs that include source
-	file and line number
+- Invalid rules are skipped; a warning per file counts them by reason, and debug
+	logs include source file and line number of each rule
 - Per-file parser limits are enforced: max line length `8192` bytes and max
 	line count `200000`
 - Compile-time limits (MaxStates, timeout) prevent resource exhaustion

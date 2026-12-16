@@ -142,11 +142,14 @@ This project intentionally implements a strict, DNS-oriented subset of Adblock P
 
 ### Skipped and logged
 
+For each list file, the log contains one warning with the number of skipped rules by reason. The single rules with their line numbers are logged at debug level, or printed by `filterlist-check validate --verbose`. Comments and the standard local entries of hosts files, such as `ff02::1 ip6-allnodes`, are skipped silently.
+
 | Rule family | Real-world examples | Why it is unsupported |
 |-------------|---------------------|------------------------|
 | Cosmetic rules | `##.banner`, `example.com#@#.sponsor`, `example.com#?#div:has(.ad)` | These are browser DOM rules, not DNS host rules |
 | Scriptlet and JS rules | `#%#//scriptlet('abort-on-property-read', 'alert')` | Requires browser runtime behavior |
 | HTML filtering rules | `$$script[tag-content="banner"]` | Operates on HTML bodies, not DNS names |
+| Regular expressions | `/^ads[0-9]+\./` | Regular expressions are not implemented |
 | Path and URL rules | `\|\|example.com/path^`, `/ads/banner` | Cannot be reduced to a pure domain decision |
 | Semantics-changing network modifiers | `\|\|example.com^$script`, `\|\|example.com^$domain=foo.com`, `@@\|\|example.com^$xmlhttprequest` | Request context is unavailable in DNS matching |
 | Genericblock and generichide exceptions | `@@\|\|example.com^$genericblock`, `@@\|\|example.com^$generichide` | Browser filter-engine concepts, not DNS policy |
@@ -169,6 +172,7 @@ Those tests assert that:
 
 - Non-network rules (`##`, `#@#`, `#?#`, `#$#`, `#%#`, `$$`)
 - Advanced modifiers with browser request semantics (`$script`, `$domain=`, `$xmlhttprequest`)
+- Regular expressions (`/.../`)
 - Path-only rules without hostnames
 
 ## Configuration Reference

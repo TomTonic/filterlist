@@ -7,7 +7,9 @@
 //   - Wildcards: "||*.ads.example.com^", "ads*.example.com"
 //   - Hosts entries: "0.0.0.0 example.com", "127.0.0.1 example.com"
 //
-// Unsupported constructs (logged and skipped):
+// Unsupported constructs (skipped; counted by reason in one warning per file,
+// and logged individually at debug level):
+//   - Regular expressions: "/^ads[0-9]+\./"
 //   - Non-network rules (##, #@#, #?#, #$#, $$, #%, ...)
 //   - Advanced modifiers that change rule semantics ($script, $domain=, etc.)
 //   - Path-only rules without hostnames
@@ -15,10 +17,14 @@ package listparser
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"fmt"
+	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/idna"
@@ -47,18 +53,22 @@ type Rule struct {
 	IsAllow bool
 }
 
-// Logger is the minimal warning sink required by the parser.
+// Logger is the minimal logging sink required by the parser.
 //
-// Implementations receive best-effort warnings for unsupported lines or other
-// non-fatal parse issues. The interface keeps the package decoupled from any
+// Implementations receive one warning per file that summarizes its skipped
+// rules, and one debug message for each of these rules. The interface keeps the package decoupled from any
 // concrete logging implementation used by callers.
 type Logger interface {
+	Debugf(format string, args ...interface{})
 	Warnf(format string, args ...interface{})
 	Infof(format string, args ...interface{})
 }
 
 // nopLogger discards log output when callers pass nil for the Logger parameter.
 type nopLogger struct{}
+
+// Debugf discards parser debug messages when callers do not provide a logger.
+func (nopLogger) Debugf(string, ...interface{}) {}
 
 // Warnf discards parser warnings when callers do not provide a logger.
 func (nopLogger) Warnf(string, ...interface{}) {}
@@ -69,11 +79,12 @@ func (nopLogger) Infof(string, ...interface{}) {}
 // ParseFile loads one filter list from path and returns the parsed Rule slice.
 //
 // The path parameter may point to AdGuard, EasyList, or hosts-style files.
-// The logger parameter receives warnings for unsupported or malformed lines and
-// may be nil when the caller wants silent best-effort parsing. ParseFile
-// returns the successfully parsed rules together with any terminal read error;
-// individual line failures are logged and skipped so callers can continue with
-// partially valid upstream lists.
+// The logger parameter receives one warning with the number of skipped rules by
+// reason, and each skipped rule with its line number at debug level. It may be
+// nil when the caller wants silent best-effort parsing. ParseFile returns the
+// successfully parsed rules together with any terminal read error; individual
+// line failures are skipped so callers can continue with partially valid
+// upstream lists.
 func ParseFile(path string, logger Logger) (rules []Rule, err error) {
 	if logger == nil {
 		logger = nopLogger{}
@@ -93,6 +104,7 @@ func ParseFile(path string, logger Logger) (rules []Rule, err error) {
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, maxRuleLineBytes), maxRuleLineBytes)
 	lineNum := 0
+	skipped := make(map[skipReason]int)
 	for scanner.Scan() {
 		lineNum++
 		if lineNum > maxLinesPerFile {
@@ -102,7 +114,8 @@ func ParseFile(path string, logger Logger) (rules []Rule, err error) {
 		rule, parseErr := ParseLine(line)
 		if parseErr != nil {
 			if !errors.Is(parseErr, errSkip) {
-				logger.Warnf("%s:%d: %v", cleanPath, lineNum, parseErr)
+				skipped[reasonOf(parseErr)]++
+				logger.Debugf("%s:%d: %v", cleanPath, lineNum, parseErr)
 			}
 			continue
 		}
@@ -120,7 +133,66 @@ func ParseFile(path string, logger Logger) (rules []Rule, err error) {
 		}
 		return rules, fmt.Errorf("listparser: read %s: %w", cleanPath, scanErr)
 	}
+	logSkipped(logger, cleanPath, skipped)
 	return rules, nil
+}
+
+// skipReason classifies why a rule was skipped, for the summary per file.
+type skipReason string
+
+// Reasons for skipping a rule, worded for the log.
+const (
+	skipNonNetwork  skipReason = "cosmetic or scriptlet rule"
+	skipRegex       skipReason = "regular expression"
+	skipModifier    skipReason = "unsupported modifier"
+	skipPath        skipReason = "path-based rule"
+	skipHostsIP     skipReason = "hosts entry with other address"
+	skipInvalidName skipReason = "invalid domain name"
+	skipOther       skipReason = "other"
+)
+
+// ruleError is a parse error that carries the reason for the summary.
+type ruleError struct {
+	reason skipReason
+	err    error
+}
+
+// Error returns the message of the underlying error.
+func (e *ruleError) Error() string { return e.err.Error() }
+
+// Unwrap gives errors.Is and errors.As access to the underlying error.
+func (e *ruleError) Unwrap() error { return e.err }
+
+// skipf creates a ruleError with a formatted message.
+func skipf(reason skipReason, format string, args ...interface{}) error {
+	return &ruleError{reason: reason, err: fmt.Errorf(format, args...)}
+}
+
+// reasonOf extracts the skip reason from an error returned by ParseLine.
+func reasonOf(err error) skipReason {
+	var re *ruleError
+	if errors.As(err, &re) {
+		return re.reason
+	}
+	return skipOther
+}
+
+// logSkipped logs one warning with the skipped rules of a file by reason, the
+// most frequent reason first, so that large lists do not flood the log.
+func logSkipped(logger Logger, path string, skipped map[skipReason]int) {
+	if len(skipped) == 0 {
+		return
+	}
+	reasons := slices.SortedFunc(maps.Keys(skipped), func(a, b skipReason) int {
+		return cmp.Or(cmp.Compare(skipped[b], skipped[a]), cmp.Compare(a, b))
+	})
+	total := 0
+	parts := make([]string, 0, len(reasons))
+	for _, reason := range reasons {
+		total += skipped[reason]
+		parts = append(parts, fmt.Sprintf("%s: %d", reason, skipped[reason]))
+	}
+	logger.Warnf("listparser: %s: skipped %d unsupported or invalid rules (%s)", path, total, strings.Join(parts, ", "))
 }
 
 // errSkip is a sentinel for blank/comment lines that should be silently skipped.
@@ -149,8 +221,13 @@ func ParseLine(line string) (Rule, error) {
 		return Rule{}, errSkip
 	}
 
+	// Regular expressions may contain any of the markers checked below.
+	if isRegexRule(line) {
+		return Rule{}, skipf(skipRegex, "regular expression not supported: %s", truncate(line))
+	}
+
 	if containsUnsupportedNonNetworkMarker(line) {
-		return Rule{}, fmt.Errorf("unsupported non-network rule: %s", truncate(line))
+		return Rule{}, skipf(skipNonNetwork, "unsupported non-network rule: %s", truncate(line))
 	}
 
 	// Check for exception rule prefix
@@ -177,7 +254,7 @@ func ParseLine(line string) (Rule, error) {
 		modifiers := work[idx+1:]
 		// Check for modifiers we explicitly don't support as they change semantics
 		if containsUnsupportedModifier(modifiers) {
-			return Rule{}, fmt.Errorf("unsupported modifier in rule: %s", truncate(line))
+			return Rule{}, skipf(skipModifier, "unsupported modifier in rule: %s", truncate(line))
 		}
 		work = work[:idx]
 	}
@@ -195,6 +272,13 @@ func ParseLine(line string) (Rule, error) {
 	return Rule{Pattern: pattern, IsAllow: isAllow}, nil
 }
 
+// isRegexRule reports whether line is a rule of the form /regex/, optionally
+// with an exception prefix or modifiers.
+func isRegexRule(line string) bool {
+	rest, ok := strings.CutPrefix(strings.TrimPrefix(line, "@@"), "/")
+	return ok && (strings.HasSuffix(rest, "/") || strings.Contains(rest, "/$"))
+}
+
 // errNotHosts signals that a line is not in hosts-file format.
 var errNotHosts = errors.New("not hosts")
 
@@ -208,7 +292,14 @@ func tryParseHosts(line string, isAllow bool) (Rule, error) {
 
 	ip := fields[0]
 	if !isHostsIP(ip) {
-		return Rule{}, errNotHosts
+		if _, err := netip.ParseAddr(ip); err != nil {
+			return Rule{}, errNotHosts
+		}
+		// Hosts files assign multicast and broadcast addresses to local names.
+		if isLocalhostName(strings.ToLower(fields[1])) {
+			return Rule{}, errSkip
+		}
+		return Rule{}, skipf(skipHostsIP, "hosts entry does not block, address is %s: %s", ip, truncate(line))
 	}
 
 	// Take the first domain (additional domains on the same line are
@@ -219,7 +310,7 @@ func tryParseHosts(line string, isAllow bool) (Rule, error) {
 	if needsIDNConversion(domain) {
 		ascii, err := toASCII(domain)
 		if err != nil {
-			return Rule{}, fmt.Errorf("invalid hosts domain %q: IDNA conversion failed", domain)
+			return Rule{}, skipf(skipInvalidName, "invalid hosts domain %q: IDNA conversion failed", domain)
 		}
 		domain = ascii
 	}
@@ -230,7 +321,7 @@ func tryParseHosts(line string, isAllow bool) (Rule, error) {
 	}
 
 	if !isValidDNSName(domain) {
-		return Rule{}, fmt.Errorf("invalid hosts domain %q: does not follow DNS host label rules", domain)
+		return Rule{}, skipf(skipInvalidName, "invalid hosts domain %q: does not follow DNS host label rules", domain)
 	}
 
 	return Rule{Pattern: domain, IsAllow: isAllow}, nil
@@ -247,7 +338,7 @@ func isLocalhostName(domain string) bool {
 	switch domain {
 	case "localhost", "localhost.localdomain", "local", "broadcasthost",
 		"ip6-localhost", "ip6-loopback", "ip6-localnet",
-		"ip6-mcastprefix", "ip6-allnodes", "ip6-allrouters":
+		"ip6-mcastprefix", "ip6-allnodes", "ip6-allrouters", "ip6-allhosts":
 		return true
 	}
 	return false
@@ -301,6 +392,12 @@ func parseAdGuardPattern(s string) (string, error) {
 		s = s[2:]
 	}
 
+	// "://" anchors the host after any scheme, which DNS queries do not have.
+	if rest, ok := strings.CutPrefix(s, "://"); ok {
+		hasAnchor = true
+		s = rest
+	}
+
 	// Strip leading | (start anchor) — less common but valid
 	s = strings.TrimPrefix(s, "|")
 
@@ -324,30 +421,30 @@ func parseAdGuardPattern(s string) (string, error) {
 	if needsIDNConversion(s) {
 		ascii, err := toASCII(s)
 		if err != nil {
-			return "", fmt.Errorf("IDN conversion failed for %s: %w", truncate(s), err)
+			return "", skipf(skipInvalidName, "IDN conversion failed for %s: %w", truncate(s), err)
 		}
 		s = ascii
 	}
 
 	// Check for path components — we only handle domain filters
 	if strings.ContainsAny(s, "/:?=&") {
-		return "", fmt.Errorf("path-based rule not supported: %s", truncate(s))
+		return "", skipf(skipPath, "path-based rule not supported: %s", truncate(s))
 	}
 
 	// Validate remaining characters: allow DNS chars + wildcard
 	for _, r := range s {
 		if !isDNSChar(r) && r != '*' {
-			return "", fmt.Errorf("invalid character %q in pattern: %s", r, truncate(s))
+			return "", skipf(skipInvalidName, "invalid character %q in pattern: %s", r, truncate(s))
 		}
 	}
 
 	if !hasAnchor && !strings.Contains(s, "*") && !strings.Contains(s, ".") {
 		// Single label without anchor — not useful as a domain filter
-		return "", fmt.Errorf("single label without anchor not supported: %s", s)
+		return "", skipf(skipInvalidName, "single label without anchor not supported: %s", s)
 	}
 
 	if err := validatePatternRFC(s); err != nil {
-		return "", fmt.Errorf("invalid domain pattern %q: %w", truncate(s), err)
+		return "", skipf(skipInvalidName, "invalid domain pattern %q: %w", truncate(s), err)
 	}
 
 	return s, nil

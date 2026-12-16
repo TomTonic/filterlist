@@ -95,6 +95,35 @@ func TestRunValidateCompilesRules(t *testing.T) {
 	}
 }
 
+// TestRunValidateVerboseListsSkippedRules verifies that list maintainers can
+// look up the rules behind the summary of skipped rules.
+//
+// This test covers the --verbose flag of filterlist-check.
+//
+// It asserts that the summary is always printed, and the single rule with its
+// line number only with the flag.
+func TestRunValidateVerboseListsSkippedRules(t *testing.T) {
+	dir := t.TempDir()
+	writeFilterFile(t, dir, "list.txt", "||ok.example^\n/ads/banner\n")
+
+	for _, verbose := range []bool{false, true} {
+		args := []string{"validate", "--list", dir}
+		if verbose {
+			args = append(args, "--verbose")
+		}
+		var stdout, stderr bytes.Buffer
+		if code := run(args, &stdout, &stderr); code != 0 {
+			t.Fatalf("run(%v) code = %d, stderr = %s", args, code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "path-based rule: 1") {
+			t.Errorf("verbose=%v: summary missing in %q", verbose, stderr.String())
+		}
+		if got := strings.Contains(stderr.String(), "list.txt:2:"); got != verbose {
+			t.Errorf("verbose=%v: single rule printed = %v", verbose, got)
+		}
+	}
+}
+
 // TestRunValidateRequiresAtLeastOneList verifies that operators cannot run the
 // validator without list input.
 //
