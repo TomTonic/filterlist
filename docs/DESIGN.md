@@ -272,6 +272,12 @@ the affected directory snapshot.
 fsnotify event -> debounce -> load/parse -> rule selection -> compile -> atomic swap
 ```
 
+Events for files inside a watched directory only start the debounced rebuild.
+The watch counts as lost when the directory itself is removed, renamed, or
+replaced; it is then retried periodically and followed by a rebuild. A periodic
+identity check of the directory complements the events, because the kernel delays
+the delete event while another process holds the directory open.
+
 The reload model is intentionally fail-open:
 
 - if a reload fails, the last successful snapshot for that directory stays active;
