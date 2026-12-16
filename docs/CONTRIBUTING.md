@@ -30,6 +30,22 @@ golangci-lint run ./...
 - Aim for >90% coverage in core packages (`filterlist`, `automaton`, `blockloader`)
 - Add benchmarks for performance-critical changes
 
+`chain_integration_test.go` starts a real CoreDNS server on a loopback port.
+
+```bash
+# Generate a coverage report
+go test ./... -race -coverprofile=coverage.out -covermode=atomic
+go tool cover -html=coverage.out -o coverage.html
+
+# Run benchmarks
+go test -bench=. -benchmem ./pkg/automaton ./pkg/listparser
+
+# Run the multi-process runtime comparisons (several minutes each; they use
+# rtcompare's multiproc package and only run with FILTERLIST_PERF set)
+FILTERLIST_PERF=1 go test -count=1 -timeout 0 -run '^TestSequenceMapVsDFA$' -v .
+FILTERLIST_PERF=1 go test -count=1 -timeout 0 -run '^TestLayoutDecisions$' -v ./pkg/automaton
+```
+
 ## Commit Messages
 
 Follow conventional commits:
