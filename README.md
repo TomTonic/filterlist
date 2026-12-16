@@ -122,7 +122,12 @@ The CLI is useful for validating large lists before deploying them into CoreDNS 
 | Domain filter | `\|\|example.com^` | Block domain and all subdomains |
 | Exception | `@@\|\|example.com^` | Allow rule (used for allowlist entries; excluded from denylist) |
 | Wildcard | `\|\|*.ads.example.com^` | Block subdomain pattern (compiled into DFA) |
+| Open end | `\|\|countly.` | Block names in which the label `countly` is followed by further labels, such as `countly.com` or `x.countly.com` |
+| Open start | `.example.com^`, `-ads.example.com^` | Block names ending in that text: subdomains of `example.com` but not `example.com` itself, or `x-ads.example.com` |
+| Open start and end | `-ads1.` | Block names containing `-ads1.` |
 | Hosts entry | `0.0.0.0 example.com` | Block via hosts format |
+
+A `*` matches any number of characters, including dots: `||ads*.example.com^` also blocks `ads1.foo.example.com`.
 
 The supported subset is intentionally conservative. If a rule cannot be reduced to a domain-level decision at DNS time, it is skipped rather than partially interpreted.
 
@@ -137,6 +142,7 @@ This project intentionally implements a strict, DNS-oriented subset of Adblock P
 | Basic host-based blocking rules | `\|\|example.com^`, `\|\|sub.example.com^` | Parsed into blocking domain patterns |
 | Exception rules | `@@\|\|example.com^`, `@@example.com` | Parsed into allow rules; allowlist wins over denylist |
 | Host wildcards | `\|\|*.ads.example.com^`, `\|\|ads*.example.com^` | Preserved as wildcard domain patterns |
+| Partial host names | `\|\|countly.`, `-ads1.`, `.example.com^`, `-ads.example.com^` | The open side becomes a wildcard: `countly.*`, `*-ads1.*`, `*.example.com`, `*-ads.example.com` |
 | Hosts file entries | `0.0.0.0 example.com`, `127.0.0.1 example.com` | Parsed as blocking rules |
 | Selected no-op modifiers | `\|\|example.com^$important`, `\|\|example.com^$document`, `\|\|example.com^$all`, `\|\|example.com^$third-party` | Domain part is kept; modifier semantics are ignored |
 

@@ -61,6 +61,59 @@ func TestParseLineAdGuardDomain(t *testing.T) {
 	}
 }
 
+// TestParseLinePartialNames verifies that users can import list rules that name
+// only part of a domain, as the AdGuard DNS filter contains them.
+//
+// This test covers the pattern normalization of the listparser package.
+//
+// It asserts that the open side of such a rule becomes a wildcard, and that
+// rules which are ambiguous or would match nearly every name are rejected.
+func TestParseLinePartialNames(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		pattern string // empty if the rule must be rejected
+	}{
+		{"opens the end after an anchored trailing dot", "||countly.", "countly.*"},
+		{"opens the end after a start anchor", "|countly.", "countly.*"},
+		{"keeps modifiers working", "||countly.$third-party", "countly.*"},
+		{"keeps a trailing wildcard before the end marker", "||aan.amazon.*^", "aan.amazon.*"},
+		{"keeps inner wildcards", "||sax*.sina.", "sax*.sina.*"},
+		{"opens the start before a dot", ".bbelements.com^", "*.bbelements.com"},
+		{"opens the start before a hyphen", "-telemetry.live.com^", "*-telemetry.live.com"},
+		{"opens the start without end marker", ".stape.net", "*.stape.net"},
+		{"opens both sides", "-ads1.", "*-ads1.*"},
+		{"opens both sides around dots", ".1080.x.90.", "*.1080.x.90.*"},
+		{"opens the end after a leading wildcard", "*ads.", "*ads.*"},
+		{"converts international names", "||münchen.", "xn--mnchen-3ya.*"},
+		{"rejects an unanchored fully qualified name", "example.com.", ""},
+		{"rejects a closed trailing dot", "||example.com.^", ""},
+		{"rejects an anchored leading dot", "||.example.com^", ""},
+		{"rejects an anchored leading hyphen", "||-ads.example.com^", ""},
+		{"rejects a lone dot", ".", ""},
+		{"rejects a lone hyphen and dot", "-.", ""},
+		{"rejects only wildcards and dots", "||*.*^", ""},
+		{"rejects partial names in hosts entries", "0.0.0.0 .example.com", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rule, err := ParseLine(tt.input)
+			if tt.pattern == "" {
+				if err == nil || errors.Is(err, errSkip) {
+					t.Fatalf("ParseLine(%q) = %q, %v; want a parse error", tt.input, rule.Pattern, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseLine(%q) error: %v", tt.input, err)
+			}
+			if rule.Pattern != tt.pattern {
+				t.Errorf("ParseLine(%q) pattern = %q, want %q", tt.input, rule.Pattern, tt.pattern)
+			}
+		})
+	}
+}
+
 // TestParseLineException verifies that users can declare allow-list exceptions in the filterlist parser by asserting that @@ rules are marked as allow rules with the expected pattern.
 func TestParseLineException(t *testing.T) {
 	tests := []struct {

@@ -2,6 +2,10 @@ package matcher
 
 import (
 	"fmt"
+	"math/rand"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/TomTonic/filterlist/pkg/listparser"
@@ -388,6 +392,183 @@ func TestCompileRulesPureDFAWildcardSuffixSemantics(t *testing.T) {
 		matched, _ := m.Match(input)
 		if matched {
 			t.Fatalf("expected Match(%q) to fail in pure DFA mode", input)
+		}
+	}
+}
+
+// TestPartialNameRules verifies that users get the blocking that list authors
+// intend with rules naming only part of a domain, such as "||countly.".
+//
+// This test covers the path from a filter list line through the listparser
+// package to a lookup in the matcher package.
+//
+// It asserts for each rule form, as block and as exception rule and in both
+// matcher modes, which names match and which do not.
+func TestPartialNameRules(t *testing.T) {
+	tests := []struct {
+		rule    string
+		match   []string
+		noMatch []string
+	}{
+		{
+			rule:    "||countly.",
+			match:   []string{"countly.com", "countly.example.co.uk", "x.countly.com"},
+			noMatch: []string{"countly", "x.countly", "mycountly.com", "countlyx.com"},
+		},
+		{
+			rule:    "||aan.amazon.*^",
+			match:   []string{"aan.amazon.de", "x.aan.amazon.co.uk"},
+			noMatch: []string{"aan.amazon", "amazon.de", "xaan.amazon.de"},
+		},
+		{
+			rule:    "-ads1.",
+			match:   []string{"x-ads1.com", "a.x-ads1.example.com"},
+			noMatch: []string{"ads1.com", "x-ads1", "x-ads12.com"},
+		},
+		{
+			rule:    "-telemetry.officeapps.live.com^",
+			match:   []string{"x-telemetry.officeapps.live.com", "a.x-telemetry.officeapps.live.com"},
+			noMatch: []string{"telemetry.officeapps.live.com", "officeapps.live.com", "x-telemetry.officeapps.live.com.example"},
+		},
+		{
+			// Not a partial name, but the same question: '*' also covers dots.
+			rule:    "||xyz*.example.com^",
+			match:   []string{"xyz.example.com", "xyz1.example.com", "xyz1.foo.example.com", "a.xyz1.foo.example.com"},
+			noMatch: []string{"axyz1.example.com", "foo.example.com"},
+		},
+		{
+			rule:    ".bbelements.com^",
+			match:   []string{"x.bbelements.com", "a.b.bbelements.com"},
+			noMatch: []string{"bbelements.com", "xbbelements.com", "x.bbelements.com.example"},
+		},
+	}
+	for _, tt := range tests {
+		for _, prefix := range []string{"", "@@"} {
+			for _, mode := range []Mode{ModeHybrid, ModeDFA} {
+				t.Run(fmt.Sprintf("%s%s in %s mode", prefix, tt.rule, mode), func(t *testing.T) {
+					rule, err := listparser.ParseLine(prefix + tt.rule)
+					if err != nil {
+						t.Fatalf("ParseLine error: %v", err)
+					}
+					if rule.IsAllow != (prefix == "@@") {
+						t.Errorf("IsAllow = %v", rule.IsAllow)
+					}
+					m, err := CompileRules([]listparser.Rule{rule}, CompileOptions{Mode: mode})
+					if err != nil {
+						t.Fatalf("CompileRules error: %v", err)
+					}
+					for _, name := range tt.match {
+						if matched, _ := m.Match(name); !matched {
+							t.Errorf("%s should match", name)
+						}
+					}
+					for _, name := range tt.noMatch {
+						if matched, _ := m.Match(name); matched {
+							t.Errorf("%s should not match", name)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestManyPartialNameRulesStayWithinStateLimit verifies that users can load
+// large lists that mix all kinds of wildcard rules with the default limits.
+//
+// This test covers the separation of pattern groups in the matcher package.
+//
+// It asserts that 400 rules with open starts and ends compile within 200,000
+// states and report the right rule. In one common DFA they would exceed it.
+func TestManyPartialNameRulesStayWithinStateLimit(t *testing.T) {
+	var rules []listparser.Rule
+	for i := range 100 {
+		rules = append(rules,
+			listparser.Rule{Pattern: fmt.Sprintf("ads%d*.example%d.com", i, i)},
+			listparser.Rule{Pattern: fmt.Sprintf("*-metrics%d.example.org", i)},
+			listparser.Rule{Pattern: fmt.Sprintf("tracker%d.*", i)},
+			listparser.Rule{Pattern: fmt.Sprintf("*-banner%d.*", i)},
+		)
+	}
+	m, err := CompileRules(rules, CompileOptions{MaxStates: 200000})
+	if err != nil {
+		t.Fatalf("CompileRules error: %v", err)
+	}
+	for id, name := range []string{"ads0x.example0.com", "x-metrics0.example.org", "tracker0.net", "x-banner0.net"} {
+		if _, ids := m.Match(name); !slices.Equal(ids, []uint32{uint32(id)}) {
+			t.Errorf("Match(%s) rule IDs = %v, want [%d]", name, ids, id)
+		}
+	}
+}
+
+// TestLimitsApplyToAllDFAsTogether verifies that operators can rely on the
+// configured state limit as a bound for the whole rule set.
+//
+// This test covers the shared compile budget in the matcher package.
+//
+// It asserts that two pattern groups fail together under a limit that each of
+// them satisfies alone.
+func TestLimitsApplyToAllDFAsTogether(t *testing.T) {
+	openEnd := listparser.Rule{Pattern: "tracker.*"}
+	openStart := listparser.Rule{Pattern: "*-ads.example.com"}
+	// Wide enough for either pattern, but not for both. "tracker.*" reversed
+	// needs 9 states and "-ads.example.com" 18.
+	opts := CompileOptions{MaxStates: 20}
+	for _, rule := range []listparser.Rule{openEnd, openStart} {
+		if _, err := CompileRules([]listparser.Rule{rule}, opts); err != nil {
+			t.Fatalf("CompileRules(%s) error: %v", rule.Pattern, err)
+		}
+	}
+	if _, err := CompileRules([]listparser.Rule{openEnd, openStart}, opts); err == nil {
+		t.Error("expected state limit error for both patterns together")
+	}
+}
+
+// TestMatchAgreesWithRegexpReference verifies that users get exactly the
+// blocking their wildcard rules describe, however the rules are combined.
+//
+// This test covers the matcher package across pattern groups and modes.
+//
+// It asserts that random patterns over a small alphabet report the same rule
+// IDs as equivalent regular expressions.
+func TestMatchAgreesWithRegexpReference(t *testing.T) {
+	rng := rand.New(rand.NewSource(1)) //nolint:gosec // reproducible test data, not security relevant
+	randomString := func(alphabet string, maxLen int) string {
+		b := make([]byte, 1+rng.Intn(maxLen))
+		for i := range b {
+			b[i] = alphabet[rng.Intn(len(alphabet))]
+		}
+		return string(b)
+	}
+
+	for range 200 {
+		rules := make([]listparser.Rule, 6)
+		reference := make([]*regexp.Regexp, len(rules))
+		for i := range rules {
+			rules[i].Pattern = randomString("ab.-*", 6)
+			expr := strings.ReplaceAll(regexp.QuoteMeta(rules[i].Pattern), `\*`, ".*")
+			reference[i] = regexp.MustCompile(`^(.*\.)?` + expr + "$")
+		}
+		for _, mode := range []Mode{ModeHybrid, ModeDFA} {
+			m, err := CompileRules(rules, CompileOptions{Mode: mode})
+			if err != nil {
+				t.Fatalf("CompileRules error: %v", err)
+			}
+			for range 100 {
+				// Names never start with a dot: an empty first label is invalid.
+				name := randomString("ab-", 1) + randomString("ab.-", 10)
+				var want []uint32
+				for i, re := range reference {
+					if re.MatchString(name) {
+						want = append(want, uint32(i))
+					}
+				}
+				matched, got := m.Match(name)
+				got = slices.Sorted(slices.Values(got))
+				if matched != (len(want) > 0) || !slices.Equal(got, want) {
+					t.Fatalf("mode %s, name %q, rules %v: got %v %v, want %v", mode, name, rules, matched, got, want)
+				}
+			}
 		}
 	}
 }

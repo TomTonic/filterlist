@@ -338,6 +338,9 @@ func loadLayoutFixture() (*layoutFixture, error) {
 	all := make([]Pattern, 0, len(rules))
 	var wildcards []Pattern
 	for i, r := range rules {
+		if !benchfixture.IsClosedPattern(r.Pattern) {
+			continue
+		}
 		p := Pattern{Expr: benchfixture.ReversedPattern(r.Pattern), RuleID: uint32(i)} //nolint:gosec // rule count is far below 2^32
 		all = append(all, p)
 		if strings.Contains(r.Pattern, "*") {
@@ -570,7 +573,7 @@ func TestLayoutVariantsAgree(t *testing.T) {
 	}
 	var wildcards []Pattern
 	for i, r := range rules {
-		if strings.Contains(r.Pattern, "*") {
+		if strings.Contains(r.Pattern, "*") && benchfixture.IsClosedPattern(r.Pattern) {
 			wildcards = append(wildcards, Pattern{Expr: benchfixture.ReversedPattern(r.Pattern), RuleID: uint32(i)}) //nolint:gosec // rule count is far below 2^32
 		}
 	}

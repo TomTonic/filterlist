@@ -155,3 +155,23 @@ func TestFixturesLoad(t *testing.T) {
 		t.Fatalf("only %d domains loaded", len(domains))
 	}
 }
+
+// TestIsClosedPattern verifies that maintainers measure the matcher's main DFA
+// on the patterns that it really contains.
+//
+// This test covers the shared fixtures for benchmarks and layout tests.
+//
+// It asserts that only patterns without a wildcard at either end are closed.
+func TestIsClosedPattern(t *testing.T) {
+	for pattern, want := range map[string]bool{
+		"example.com":      true,
+		"ads*.example.com": true,
+		"*.example.com":    false,
+		"countly.*":        false,
+		"*-ads1.*":         false,
+	} {
+		if got := IsClosedPattern(pattern); got != want {
+			t.Errorf("IsClosedPattern(%q) = %v, want %v", pattern, got, want)
+		}
+	}
+}

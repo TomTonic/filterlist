@@ -143,6 +143,33 @@ func (d *DFA) Match(input string) (matched bool, ruleIDs []uint32) {
 // points that compile reversed patterns via [Compile]. For raw exact-match
 // semantics on non-reversed patterns, use [DFA.Match] instead.
 func (d *DFA) MatchDomain(input string) (matched bool, ruleIDs []uint32) {
+	return d.matchReversed(input, false)
+}
+
+// MatchSuffix checks whether the DFA — compiled from reversed patterns —
+// matches the end of the given domain name, regardless of label boundaries.
+//
+// It works like [DFA.MatchDomain], but also records a match when the DFA
+// reaches an accepting state in the middle of a label. A pattern "-ads.com",
+// stored as "moc.sda-", therefore matches "x-ads.com".
+//
+// The input parameter should be a DNS domain name without trailing dot; case
+// is ignored. MatchSuffix returns whether any pattern matched, along with the
+// rule IDs of all matching patterns. A nil or empty DFA always returns
+// (false, nil).
+//
+// Use it for patterns with a leading '*': a name matches "*X" exactly if it
+// ends in X, so compiling only X and calling MatchSuffix gives the same result
+// as [DFA.MatchDomain] with "*X". It avoids the looping accept state that '*'
+// would add to the DFA, and with it the exponential growth when many such
+// patterns are combined.
+func (d *DFA) MatchSuffix(input string) (matched bool, ruleIDs []uint32) {
+	return d.matchReversed(input, true)
+}
+
+// matchReversed is the shared hot loop of MatchDomain and MatchSuffix. The
+// anywhere parameter lifts the restriction to label boundaries.
+func (d *DFA) matchReversed(input string, anywhere bool) (matched bool, ruleIDs []uint32) {
 	if d == nil || len(d.accept) == 0 {
 		return false, nil
 	}
@@ -168,7 +195,7 @@ func (d *DFA) MatchDomain(input string) (matched bool, ruleIDs []uint32) {
 		}
 		off = int(p & transOffsetMask)
 
-		if i > 0 && input[i-1] != '.' {
+		if !anywhere && i > 0 && input[i-1] != '.' {
 			continue
 		}
 		if p&transAcceptBit == 0 {
