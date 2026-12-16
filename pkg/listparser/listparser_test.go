@@ -1,6 +1,7 @@
 package listparser
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -664,6 +665,35 @@ func TestParseFileRejectsOverlongLine(t *testing.T) {
 	}
 }
 
+// TestParseFileAcceptsLargePublicLists verifies that users can load today's
+// large public block lists, which contain more than 200,000 lines.
+//
+// This test covers ParseFile line-count limits in the listparser package.
+//
+// It asserts that every rule of a 250,000-line file is returned without error.
+func TestParseFileAcceptsLargePublicLists(t *testing.T) {
+	const lines = 250_000
+	path := filepath.Join(t.TempDir(), "large.txt")
+
+	var b strings.Builder
+	for i := range lines {
+		b.WriteString("||")
+		b.WriteString(strconv.Itoa(i))
+		b.WriteString(".example^\n")
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rules, err := ParseFile(path, nil)
+	if err != nil {
+		t.Fatalf("ParseFile error: %v", err)
+	}
+	if len(rules) != lines {
+		t.Errorf("got %d rules, want %d", len(rules), lines)
+	}
+}
+
 // TestParseFileRejectsTooManyLines verifies that users get a deterministic
 // safety stop for list files that exceed the configured line-count budget.
 //
@@ -675,13 +705,7 @@ func TestParseFileRejectsTooManyLines(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "many.txt")
 
-	var b strings.Builder
-	for i := 0; i <= maxLinesPerFile; i++ {
-		b.WriteString("||")
-		b.WriteString(strconv.Itoa(i))
-		b.WriteString(".example^\n")
-	}
-	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+	if err := os.WriteFile(path, bytes.Repeat([]byte("\n"), maxLinesPerFile+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

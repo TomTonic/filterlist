@@ -22,7 +22,7 @@ fix or mitigation within 7 days for critical issues.
 - Invalid rules are skipped with explicit warning logs that include source
 	file and line number
 - Per-file parser limits are enforced: max line length `8192` bytes and max
-	line count `200000`
+	line count `2000000`
 - Compile-time limits (MaxStates, timeout) prevent resource exhaustion
 - When `disable_RFC_checks` is `off` (the default), every DNS query name is
 	validated at query time against RFC 1035 LDH syntax and the IDNA Lookup

@@ -10,25 +10,50 @@ import (
 	"github.com/TomTonic/filterlist/pkg/listparser"
 )
 
+// Result describes the outcome of loading one filter list directory.
+type Result struct {
+	// Rules holds the combined rules of all files that loaded successfully.
+	Rules []listparser.Rule
+	// LoadedFiles counts the files whose rules are part of Rules.
+	LoadedFiles int
+	// FailedFiles counts supported files that were rejected as a whole, for
+	// example because they are unreadable or exceed a parser limit. A value
+	// above zero means that Rules is incomplete.
+	FailedFiles int
+}
+
 // LoadDirectory loads supported filter list files from dir and aggregates them.
 //
 // The dir parameter must point at a single directory and is scanned
 // non-recursively. The logger parameter may be nil and receives warnings for
 // unreadable files or skipped parse issues. LoadDirectory returns the combined
 // rule slice for all supported files, or an error when the directory itself
-// cannot be read. Callers typically use it during startup and hot reloads
-// before compiling the resulting rules into DFAs.
+// cannot be read. Files that fail to load are only logged; callers that need to
+// know whether the rule set is complete use LoadDirectoryResult instead.
 func LoadDirectory(dir string, logger listparser.Logger) ([]listparser.Rule, error) {
+	result, err := LoadDirectoryResult(dir, logger)
+	return result.Rules, err
+}
+
+// LoadDirectoryResult loads filter list files from dir like LoadDirectory and
+// additionally reports how many files were loaded and how many failed.
+//
+// The dir parameter must point at a single directory and is scanned
+// non-recursively. The logger parameter may be nil and receives warnings for
+// unreadable files or skipped parse issues. A file that cannot be loaded does
+// not cause an error: it is logged, counted in Result.FailedFiles, and the
+// remaining files are still loaded. An error is returned only when the
+// directory itself cannot be read; the Result is then empty. The watcher uses
+// it during startup and hot reloads to make partial loads visible to operators.
+func LoadDirectoryResult(dir string, logger listparser.Logger) (Result, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("blockloader: read directory %s: %w", dir, err)
+		return Result{}, fmt.Errorf("blockloader: read directory %s: %w", dir, err)
 	}
 
 	var (
-		allRules    []listparser.Rule
-		loadedFiles int
+		result      Result
 		skippedExts int
-		failedFiles int
 	)
 
 	for _, entry := range entries {
@@ -50,26 +75,26 @@ func LoadDirectory(dir string, logger listparser.Logger) ([]listparser.Rule, err
 
 		rules, err := listparser.ParseFile(fullPath, logger)
 		if err != nil {
-			failedFiles++
+			result.FailedFiles++
 			if logger != nil {
 				logger.Warnf("blockloader: error reading %s: %v", fullPath, err)
 			}
 			continue
 		}
 
-		loadedFiles++
+		result.LoadedFiles++
 		if logger != nil {
 			logger.Infof("blockloader: %s: %d rules", fullPath, len(rules))
 		}
-		allRules = append(allRules, rules...)
+		result.Rules = append(result.Rules, rules...)
 	}
 
 	if logger != nil {
 		logger.Infof("blockloader: %s: %d rules from %d files (%d skipped, %d failed)",
-			dir, len(allRules), loadedFiles, skippedExts, failedFiles)
+			dir, len(result.Rules), result.LoadedFiles, skippedExts, result.FailedFiles)
 	}
 
-	return allRules, nil
+	return result, nil
 }
 
 // isFilterFile returns true if the file name looks like a filter list file.

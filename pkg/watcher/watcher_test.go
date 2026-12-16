@@ -113,6 +113,53 @@ func TestStartAndStop(t *testing.T) {
 	}
 }
 
+// TestCompileSummaryReportsPartialLoad verifies that operators can see in the
+// log when part of their block lists is not active.
+//
+// This test covers the compile summary of the watcher package.
+//
+// It asserts that a directory with a rejected list file is reported as partial
+// instead of ready or empty, both with and without remaining valid rules.
+func TestCompileSummaryReportsPartialLoad(t *testing.T) {
+	tests := []struct {
+		name      string
+		good      string
+		wantRules int
+	}{
+		{"reports partial when other files provide rules", "||ads.example.com^\n", 1},
+		{"reports partial when no rules remain", "! comment only\n", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "good.txt"), []byte(tt.good), 0o600); err != nil {
+				t.Fatalf("WriteFile error: %v", err)
+			}
+			// A line above the parser's length limit rejects the whole file.
+			if err := os.WriteFile(filepath.Join(dir, "bad.txt"), []byte(strings.Repeat("a", 10_000)), 0o600); err != nil {
+				t.Fatalf("WriteFile error: %v", err)
+			}
+
+			logger := &testLogger{}
+			w := &dirWatcher{cfg: Config{Logger: logger}}
+			snapshot, report := w.compileDir(dir, "denylist")
+
+			if report.Err != nil {
+				t.Fatalf("compileDir error: %v", report.Err)
+			}
+			if report.Status != compileStatusPartial || report.FailedFiles != 1 {
+				t.Errorf("status = %s, failed files = %d; want partial, 1", report.Status, report.FailedFiles)
+			}
+			if snapshot.RuleCount != tt.wantRules {
+				t.Errorf("RuleCount = %d, want %d", snapshot.RuleCount, tt.wantRules)
+			}
+			if !logger.contains("status=partial") || !logger.contains("failed_files=1") {
+				t.Error("expected compile summary with status=partial and failed_files=1")
+			}
+		})
+	}
+}
+
 // TestStartMissingDirs verifies that operators can keep the service running
 // even when configured directories are unreadable.
 //

@@ -1,6 +1,7 @@
 package blockloader
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -76,6 +77,33 @@ func TestLoadDirectoryMissing(t *testing.T) {
 	_, err := LoadDirectory("/nonexistent/dir", nil)
 	if err == nil {
 		t.Error("expected error for missing directory")
+	}
+}
+
+// TestLoadDirectoryResultReportsFailedFiles verifies that operators can tell an
+// incomplete block list load from a complete one.
+//
+// This test covers the blockloader package handling of rejected list files.
+//
+// It asserts that a file violating a parser limit is counted as failed while
+// the rules of the remaining file are still returned.
+func TestLoadDirectoryResultReportsFailedFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "good.txt"), []byte("||ads.example.com^\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile error: %v", err)
+	}
+	// One line above the 8192 byte limit makes the parser reject the file.
+	if err := os.WriteFile(filepath.Join(dir, "bad.txt"), bytes.Repeat([]byte("a"), 10_000), 0o600); err != nil {
+		t.Fatalf("WriteFile error: %v", err)
+	}
+
+	result, err := LoadDirectoryResult(dir, nil)
+	if err != nil {
+		t.Fatalf("LoadDirectoryResult error: %v", err)
+	}
+	if len(result.Rules) != 1 || result.LoadedFiles != 1 || result.FailedFiles != 1 {
+		t.Errorf("got %d rules, %d loaded, %d failed; want 1, 1, 1",
+			len(result.Rules), result.LoadedFiles, result.FailedFiles)
 	}
 }
 

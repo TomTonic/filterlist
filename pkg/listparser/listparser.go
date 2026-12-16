@@ -28,7 +28,9 @@ const (
 	// maxRuleLineBytes bounds one physical line read from list files.
 	maxRuleLineBytes = 8192
 	// maxLinesPerFile bounds the total number of lines parsed from one list file.
-	maxLinesPerFile = 200_000
+	// Large public lists (AdGuard DNS filter, oisd big) exceed 200,000 lines, so
+	// the limit leaves roughly a tenfold margin above them.
+	maxLinesPerFile = 2_000_000
 	// maxDNSNameLength follows the practical RFC DNS name length without root dot.
 	maxDNSNameLength = 253
 	// maxDNSLabelLength follows RFC host label length limits.

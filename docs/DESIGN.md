@@ -345,7 +345,7 @@ This is why the snapshot contains more than just the matcher pointer.
 | `compile_timeout` | `30s` | Bounds per-directory compile time |
 | `debounce` | `300ms` | Coalesces bursts of file changes |
 | parser max line length | `8192` bytes | Bounds per-line parse memory and rejects oversized lines |
-| parser max lines per file | `200000` | Bounds per-file parse workload and rejects oversized files |
+| parser max lines per file | `2000000` | Bounds per-file parse workload and rejects oversized files |
 
 These limits are operational safeguards. They are not intended to make every
 pathological filter list safe, but they keep failure modes bounded and visible.
