@@ -2,7 +2,7 @@
 //
 // Usage:
 //
-//	filterlist-check validate --list DIR [--list DIR ...] [--matcher-mode hybrid|dfa]
+//	filterlist-check validate --list DIR [--list DIR ...] [--matcher-mode hybrid|dfa] [--verbose]
 package main
 
 import (
@@ -71,12 +71,21 @@ Commands:
 Validate flags:
   --list DIR         List directory to validate (repeatable, at least one)
 	--matcher-mode M   Matcher mode: hybrid or dfa (default: hybrid)
-  --max-states N     Maximum DFA states (0 disables the cap, default: 200000)`)
+  --max-states N     Maximum DFA states (0 disables the cap, default: 200000)
+  --verbose          Print each skipped rule with its line number`)
 }
 
 // cliLogger adapts blockloader warnings to the CLI stderr stream.
 type cliLogger struct {
-	stderr io.Writer
+	stderr  io.Writer
+	verbose bool // also print debug messages, such as each skipped rule
+}
+
+// Debugf writes detailed messages to stderr if verbose output is enabled.
+func (l cliLogger) Debugf(format string, args ...interface{}) {
+	if l.verbose {
+		writef(l.stderr, "DEBUG: "+format+"\n", args...)
+	}
 }
 
 // Warnf writes parser and loader warnings to stderr for CLI execution paths.
@@ -100,6 +109,7 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	fs.Var(&lists, "list", "list directory to validate (repeatable)")
 	matcherMode := fs.String("matcher-mode", string(matcher.ModeHybrid), "matcher mode: hybrid or dfa")
 	maxStates := fs.Int("max-states", 200000, "maximum DFA states (0 disables limit)")
+	verbose := fs.Bool("verbose", false, "print each skipped rule")
 	if err := fs.Parse(args); err != nil {
 		writef(stderr, "validate parse error: %v\n", err)
 		return 1
@@ -118,7 +128,7 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	logger := cliLogger{stderr: stderr}
+	logger := cliLogger{stderr: stderr, verbose: *verbose}
 	exitCode := 0
 
 	for idx, dir := range lists {

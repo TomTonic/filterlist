@@ -16,6 +16,8 @@ func (l *testLogger) Warnf(format string, _ ...interface{}) {
 	l.warnings = append(l.warnings, format)
 }
 
+func (*testLogger) Debugf(string, ...interface{}) {}
+
 func (l *testLogger) Infof(format string, _ ...interface{}) {
 	l.infos = append(l.infos, format)
 }

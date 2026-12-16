@@ -654,6 +654,11 @@ type filterlistLogger struct {
 	l Logger
 }
 
+// Debugf forwards filterlist debug messages into the watcher logger interface.
+func (f *filterlistLogger) Debugf(format string, args ...interface{}) {
+	f.l.Debugf(format, args...)
+}
+
 // Warnf forwards filterlist warnings into the watcher logger interface.
 func (f *filterlistLogger) Warnf(format string, args ...interface{}) {
 	f.l.Warnf(format, args...)
