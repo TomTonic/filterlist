@@ -14,7 +14,7 @@
 // # Pattern Language
 //
 // The supported pattern language is intentionally small:
-//   - Literal characters: a-z, 0-9, '-', '.'
+//   - Literal characters: a-z, 0-9, '-', '.', '_'
 //   - Wildcard: '*' matches zero or more DNS characters
 //   - Patterns are implicitly anchored (full match required)
 //

@@ -93,6 +93,7 @@ func TestParseLinePartialNames(t *testing.T) {
 		{"rejects a lone dot", ".", ""},
 		{"rejects a lone hyphen and dot", "-.", ""},
 		{"rejects only wildcards and dots", "||*.*^", ""},
+		{"rejects only underscores and dots", "||_.", ""},
 		{"rejects partial names in hosts entries", "0.0.0.0 .example.com", ""},
 	}
 	for _, tt := range tests {
@@ -228,7 +229,7 @@ func TestParseLineReportsSkipReason(t *testing.T) {
 		{"||example.com^$script", skipModifier},
 		{"example.com##.banner", skipNonNetwork},
 		{"192.168.1.5 nas.example.com", skipHostsIP},
-		{"0.0.0.0 exam_ple.com", skipInvalidName},
+		{"0.0.0.0 exam!ple.com", skipInvalidName},
 		{"||exam!ple.com^", skipInvalidName},
 		{"ads", skipInvalidName},
 	}
@@ -898,12 +899,12 @@ func TestParseFileRejectsTooManyLines(t *testing.T) {
 // It asserts that lowercase DNS characters pass and obvious invalid runes do
 // not.
 func TestIsDNSChar(t *testing.T) {
-	for _, r := range "abcdefghijklmnopqrstuvwxyz0123456789-." {
+	for _, r := range "abcdefghijklmnopqrstuvwxyz0123456789-._" {
 		if !isDNSChar(r) {
 			t.Errorf("isDNSChar(%c) = false, want true", r)
 		}
 	}
-	for _, r := range "ABCXYZ_!@# " {
+	for _, r := range "ABCXYZ!@# " {
 		if isDNSChar(r) {
 			t.Errorf("isDNSChar(%c) = true, want false", r)
 		}
@@ -927,7 +928,9 @@ func TestIsValidDNSName(t *testing.T) {
 		{"a-b.com", true},
 		{"", false},
 		{"ex ample.com", false},
-		{"exam_ple.com", false},
+		{"exam_ple.com", true},
+		{"_dmarc.example.com", true},
+		{"exam!ple.com", false},
 	}
 	for _, tt := range tests {
 		got := isValidDNSName(tt.input)

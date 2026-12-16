@@ -336,7 +336,7 @@ func normalizeMode(mode Mode) Mode {
 // reverseASCII returns s with its bytes in reverse order.
 //
 // This is correct for DNS patterns because they contain only ASCII characters
-// (a-z, 0-9, '-', '.', '*'), so each rune is exactly one byte.
+// (a-z, 0-9, '-', '.', '_', '*'), so each rune is exactly one byte.
 func reverseASCII(s string) string {
 	b := []byte(s)
 	for i, j := 0, len(b)-1; i < j; i, j = i+1, j-1 {

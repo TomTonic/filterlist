@@ -475,7 +475,7 @@ func parseAdGuardPattern(s string) (string, error) {
 // Patterns without a letter or digit also stay unchanged, because they would
 // match nearly every name.
 func expandPartialName(s string, anchored, openEnd bool) string {
-	if !strings.ContainsFunc(s, func(r rune) bool { return isDNSChar(r) && r != '.' && r != '-' }) {
+	if !strings.ContainsFunc(s, func(r rune) bool { return isDNSChar(r) && !strings.ContainsRune(".-_", r) }) {
 		return s
 	}
 
@@ -562,10 +562,12 @@ func needsIDNConversion(s string) bool {
 }
 
 // isDNSChar reports whether r belongs to the supported DNS matching alphabet.
+// It includes the underscore, which is not valid in host names but occurs in
+// other DNS names such as _dmarc.example.com (RFC 8553).
 func isDNSChar(r rune) bool {
 	return (r >= 'a' && r <= 'z') ||
 		(r >= '0' && r <= '9') ||
-		r == '-' || r == '.'
+		r == '-' || r == '.' || r == '_'
 }
 
 // isValidDNSName reports whether name uses only supported DNS pattern characters.
@@ -613,7 +615,7 @@ func validatePatternLabel(label string) error {
 		return fmt.Errorf("label %q exceeds %d characters", truncate(label), maxDNSLabelLength)
 	}
 	for _, r := range label {
-		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '*' {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '_' && r != '*' {
 			return fmt.Errorf("label %q contains invalid character %q", truncate(label), r)
 		}
 	}

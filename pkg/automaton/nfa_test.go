@@ -31,7 +31,7 @@ func TestBuildPatternNFALiteral(t *testing.T) {
 	}
 }
 
-// TestBuildPatternNFAWildcard verifies that wildcard patterns compile into an efficient DNS-class loop in the automaton package by asserting that the wildcard state uses the dedicated anyDNS path instead of materializing 38 explicit rune transitions.
+// TestBuildPatternNFAWildcard verifies that wildcard patterns compile into an efficient DNS-class loop in the automaton package by asserting that the wildcard state uses the dedicated anyDNS path instead of materializing 39 explicit rune transitions.
 func TestBuildPatternNFAWildcard(t *testing.T) {
 	n, err := buildPatternNFA("*", 0)
 	if err != nil {

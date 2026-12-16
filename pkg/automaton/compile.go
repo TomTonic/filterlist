@@ -51,7 +51,7 @@ func shouldMinimize(opts CompileOptions) bool {
 // Pattern pairs a canonical filter expression with a caller-assigned rule ID.
 //
 // Expr is a lowercase DNS pattern using the supported alphabet (a-z, 0-9,
-// '-', '.', '*'). RuleID is preserved through compilation into the DFA's
+// '-', '.', '_', '*'). RuleID is preserved through compilation into the DFA's
 // accept states so callers can trace a match back to its originating filter
 // rule.
 type Pattern struct {

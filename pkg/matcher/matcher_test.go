@@ -473,6 +473,50 @@ func TestPartialNameRules(t *testing.T) {
 	}
 }
 
+// TestUnderscoreNames verifies that users can block and allow DNS names with
+// underscores, such as those of service discovery or DMARC, and that wildcards
+// cover them like any other name.
+//
+// This test covers the path from a filter list line through the listparser
+// package to a lookup in the matcher package.
+//
+// It asserts matching and non-matching names for literal, wildcard, and hosts
+// rules in both matcher modes.
+func TestUnderscoreNames(t *testing.T) {
+	tests := []struct {
+		rule    string
+		match   string
+		noMatch string
+	}{
+		{"||_dns-sd._udp.home.arpa^", "lb._dns-sd._udp.home.arpa", "lb._dns-sd._tcp.home.arpa"},
+		{"0.0.0.0 tracker_cdn.example.com", "tracker_cdn.example.com", "tracker-cdn.example.com"},
+		{"||*.example.com^", "_dmarc.example.com", "_dmarc.example.org"},
+		{"||ads*.example.com^", "ads_1.example.com", "my_ads.example.com"},
+		{"@@||sel*._domainkey.example.com^", "sel_1._domainkey.example.com", "sel1.domainkey.example.com"},
+		{"||_track.", "a._track.example.com", "a_track.example.com"},
+	}
+	for _, tt := range tests {
+		for _, mode := range []Mode{ModeHybrid, ModeDFA} {
+			t.Run(fmt.Sprintf("%s in %s mode", tt.rule, mode), func(t *testing.T) {
+				rule, err := listparser.ParseLine(tt.rule)
+				if err != nil {
+					t.Fatalf("ParseLine error: %v", err)
+				}
+				m, err := CompileRules([]listparser.Rule{rule}, CompileOptions{Mode: mode})
+				if err != nil {
+					t.Fatalf("CompileRules error: %v", err)
+				}
+				if matched, _ := m.Match(tt.match); !matched {
+					t.Errorf("%s should match", tt.match)
+				}
+				if matched, _ := m.Match(tt.noMatch); matched {
+					t.Errorf("%s should not match", tt.noMatch)
+				}
+			})
+		}
+	}
+}
+
 // TestManyPartialNameRulesStayWithinStateLimit verifies that users can load
 // large lists that mix all kinds of wildcard rules with the default limits.
 //
@@ -545,7 +589,7 @@ func TestMatchAgreesWithRegexpReference(t *testing.T) {
 		rules := make([]listparser.Rule, 6)
 		reference := make([]*regexp.Regexp, len(rules))
 		for i := range rules {
-			rules[i].Pattern = randomString("ab.-*", 6)
+			rules[i].Pattern = randomString("a_.-*", 6)
 			expr := strings.ReplaceAll(regexp.QuoteMeta(rules[i].Pattern), `\*`, ".*")
 			reference[i] = regexp.MustCompile(`^(.*\.)?` + expr + "$")
 		}
@@ -556,7 +600,7 @@ func TestMatchAgreesWithRegexpReference(t *testing.T) {
 			}
 			for range 100 {
 				// Names never start with a dot: an empty first label is invalid.
-				name := randomString("ab-", 1) + randomString("ab.-", 10)
+				name := randomString("a_-", 1) + randomString("a_.-", 10)
 				var want []uint32
 				for i, re := range reference {
 					if re.MatchString(name) {

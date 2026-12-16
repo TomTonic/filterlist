@@ -127,7 +127,7 @@ The CLI is useful for validating large lists before deploying them into CoreDNS 
 | Open start and end | `-ads1.` | Block names containing `-ads1.` |
 | Hosts entry | `0.0.0.0 example.com` | Block via hosts format |
 
-A `*` matches any number of characters, including dots: `||ads*.example.com^` also blocks `ads1.foo.example.com`.
+Names in rules may contain underscores, as in `||_dns-sd._udp.home.arpa^`. A `*` matches any number of characters, including dots and underscores: `||ads*.example.com^` also blocks `ads1.foo.example.com`.
 
 The supported subset is intentionally conservative. If a rule cannot be reduced to a domain-level decision at DNS time, it is skipped rather than partially interpreted.
 
