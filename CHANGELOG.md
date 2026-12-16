@@ -4,8 +4,41 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-Each entry aggregates everything that changed since the previous release,
+Since v0.4.0, only new minor versions get an entry; patch releases are described
+on the [releases page](https://github.com/TomTonic/filterlist/releases).
+Each entry aggregates everything that changed since the previous entry,
 grouped per the release-notes guidelines in `AGENTS.md`.
+
+## [v0.5.0] - 2026-12-16
+
+### New Features
+- **Larger list files (#98)**: The limit per list file is now 2,000,000 lines instead of 200,000. AdGuard DNS filter and oisd big had grown beyond the old limit and were rejected as a whole.
+- **Rules that name only part of a domain (#100, #105)**: Rules with a trailing dot or hyphen (`||countly.`, `||countly-`), a leading dot or hyphen (`.example.com^`, `-ads.example.com^`), or both (`-ads1.`, `-ad123-`) are now applied instead of skipped. The open side becomes a wildcard.
+- **`://host^` rules (#101)**: They block the host and its subdomains instead of being skipped as path-based rules.
+- **Underscores in rules (#104)**: Rules such as `||_dns-sd._udp.home.arpa^` now work.
+- **`filterlist-check validate --verbose` (#101)**: Prints each skipped rule with its line number.
+
+### Changed Behavior
+- **More names are blocked or allowed (#100, #101, #104, #105)**: The new rule forms take effect in lists already in use, including `@@` rules in allowlists.
+- **`*` matches underscores (#104)**: `||*.example.com^` now also covers `_dmarc.example.com`. Add an `@@` rule to an allowlist if such a name must stay reachable.
+- **One warning per list file instead of one per skipped rule (#101)**: The warning counts skipped rules by reason, and the reasons are now correct for regular expressions and hosts entries. The single rules are logged at debug level.
+- **Incomplete loads are visible (#98)**: If a list file cannot be loaded, the compile summary reports `status=partial` as a warning instead of `status=ready`. The line has a new field `failed_files=N`.
+- **One rebuild when a list file is replaced or removed (#99)**: Previously this caused two rebuilds and a false "lost watch" warning. A replaced list directory is now also recognized while another process still has the old one open.
+- **Slightly slower lookups (#100)**: About 165 ns instead of 125 ns, measured on a Ryzen 9 7900 with AdGuard DNS filter, oisd big and StevenBlack hosts.
+- **Non-QUERY opcodes pass through unfiltered (since v0.4.7)**: Messages such as NOTIFY and UPDATE are no longer filtered.
+
+### Architectural Changes
+- **Up to three DFAs instead of one (#100)**: Closed patterns, patterns with an open end, and patterns with an open start are compiled separately, because they would multiply each other's states in a common DFA. `max_states` and `compile_timeout` apply to all of them together.
+- **Go API**: The interface `listparser.Logger` has a new method `Debugf`, which other implementations need to add (breaking). `blockloader.LoadDirectoryResult` and `automaton.DFA.MatchSuffix` are new, and `automaton.AlphabetSize` is now 39.
+- **DFA transitions store row offsets (since v0.4.6)**: This saves a multiplication per lookup step.
+
+### Source Code Updates
+- Bumped the Go directive to 1.26.12, `github.com/coredns/coredns` to v1.15.0, `github.com/miekg/dns` to v1.1.74, `github.com/prometheus/client_golang` to v1.25.0, `golang.org/x/net` to v0.65.0, `github.com/TomTonic/rtcompare` to v0.8.3, and other indirect Go module dependencies.
+
+### CI Updates
+- Tests run with Go 1.26 and 1.27, and release binaries are built with Go 1.27.
+- Removed `step-security/harden-runner` from all workflows.
+- Routine Renovate-managed action bumps, among them `actions/setup-go` to v7, `ossf/scorecard-action` to v2.6.0, and `github/codeql-action` to v4.39.7.
 
 ## [v0.4.0] - 2026-07-13
 
