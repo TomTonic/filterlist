@@ -15,7 +15,7 @@ These examples cover the most common `filterlist` deployment patterns. At least 
 }
 ```
 
-Use this when you want blocked domains to resolve as NXDOMAIN while allowing explicitly whitelisted names to pass through.
+Use this when you want blocked domains to resolve as NXDOMAIN while allowing explicitly allowlisted names to pass through.
 
 ## Observability with Prometheus
 
@@ -52,7 +52,9 @@ Returns `0.0.0.0` for A queries and `::` for AAAA queries on blocked domains.
 }
 ```
 
-For non-`A` and non-`AAAA` blocked queries, the plugin falls back to NXDOMAIN.
+Blocked `HTTPS` and `SVCB` queries get a synthetic record whose address hints
+point to the same sinkhole addresses. All other query types get an empty
+NOERROR answer (NODATA).
 
 ## REFUSE Response
 
@@ -68,7 +70,7 @@ For non-`A` and non-`AAAA` blocked queries, the plugin falls back to NXDOMAIN.
 
 Use this when blocked queries should be rejected explicitly rather than answered with synthetic data.
 
-## Whitelist Precedence
+## Allowlist Precedence
 
 ```txt
 . {
@@ -81,7 +83,7 @@ Use this when blocked queries should be rejected explicitly rather than answered
 }
 ```
 
-If the same domain matches both automata, the whitelist match wins and the query is forwarded.
+If the same domain matches both lists, the allowlist match wins and the query is forwarded.
 
 ## Custom Compile Limits
 
@@ -118,15 +120,21 @@ can afford slower startup and reload compiles.
 }
 ```
 
-On the repository's `BenchmarkSequenceMapVsDFA` benchmark with the bundled
-realistic denylist samples, pure DFA mode reduced lookup cost from about
-125-135 ns/domain to about 93-95 ns/domain, but increased compile time from
-about 0.34 s to about 7.1 s. Keep the default `matcher_mode hybrid` unless
-you explicitly prefer lower steady-state lookup cost over reload speed.
+With the bundled sample lists, lookups are about a fifth faster than in the
+default `hybrid` mode, but compiling takes about 5 s instead of 0.5 s (Apple M1
+Pro). `TestSequenceMapVsDFA` in `realworld_lookup_perf_test.go` runs this
+comparison.
 
-## Whitelist Only Mode
+In this mode, every rule counts towards `max_states`, so large lists need a much
+higher limit and much more memory. The AdGuard DNS filter, oisd, and StevenBlack
+lists together (about 515,000 rules) compile to about 4 million states and need
+about 4.7 GB of memory; `hybrid` mode needs about 23,000 states and 150 MB for
+the same lists. Check your own lists with
+`filterlist-check validate --matcher-mode dfa` first.
 
-Use only a whitelist — all non-whitelisted domains will be forwarded normally.
+## Allowlist Only Mode
+
+With only an allowlist, nothing is blocked by a list; all other domains are forwarded normally.
 
 ```txt
 . {
@@ -137,9 +145,9 @@ Use only a whitelist — all non-whitelisted domains will be forwarded normally.
 }
 ```
 
-With no blacklist configured, the block action is never used because unmatched queries continue to the next plugin.
+The block action still applies to names that fail the RFC / IDNA check, which is on by default. To block everything that is not on the allowlist, see [Deny by Default](#deny-by-default--block-non-allowlisted-names).
 
-## Debug Mode
+## Query Logging
 
 Enable per-query log output to trace which rule matched a query:
 
@@ -149,13 +157,13 @@ Enable per-query log output to trace which rule matched a query:
         allowlist_dir /etc/coredns/allowlist.d
         denylist_dir /etc/coredns/denylist.d
         action nxdomain
-        debug
+        log_queries
     }
     forward . 8.8.8.8
 }
 ```
 
-With `debug` enabled, every DNS query produces a log line at `[INFO]` level showing the matching list, the queried domain, the source file and line, and the original rule pattern. Example output:
+With `log_queries` enabled, every DNS query produces a log line at `[INFO]` level showing the matching list, the queried domain, the source file and line, and the original rule pattern. Example output:
 
 ```
 [INFO] plugin/filterlist: denylist match name=ads.example.com rule=deny.txt:3 (ads.example.com)
@@ -185,7 +193,7 @@ By default, allowlist files use the `@@` exception prefix from AdGuard syntax (`
 }
 ```
 
-With `invert_allowlist`, allowlist files contain plain blocking-style rules like `||safe.example.com^` and those are compiled into the allowlist DFA. Without it, only `@@`-prefixed rules are used as allowlist entries.
+With `invert_allowlist`, allowlist files contain plain blocking-style rules like `||safe.example.com^` and those are compiled into the allowlist matcher. Without it, only `@@`-prefixed rules are used as allowlist entries.
 
 Denylist directories are unaffected by this flag — they always exclude `@@` exception rules so that downloaded AdGuard and EasyList files work without conversion.
 
