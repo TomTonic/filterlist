@@ -3,7 +3,7 @@
 ## Overview
 
 `filterlist` is a CoreDNS plugin for DNS-layer domain filtering. It
-loads supported host-based rules from whitelist and blacklist directories,
+loads supported host-based rules from allowlist and denylist directories,
 compiles them into a matching structure, and evaluates DNS queries against
 that structure on the request path.
 
@@ -12,19 +12,19 @@ By default the matcher uses a hybrid structure and splits rules at compile time:
 - **Literal domain patterns** (typically 99%+ of real-world rules) are stored
   in a hash-based suffix map for O(k) lookup, where k is the number of DNS
   labels in the query name.
-- **Wildcard patterns** (those containing `*`) are compiled into a minimized
-  deterministic finite automaton (DFA) for O(n) matching, where n is the query
-  name length.
+- **Wildcard patterns** (those containing `*`) are compiled into up to three
+  minimized deterministic finite automata (DFAs) for O(n) matching, where n is
+  the query name length.
 
 This split keeps compilation fast and memory bounded for lists that are
 dominated by literal entries, while retaining full wildcard support through the
 DFA path.
 
 When `matcher_mode dfa` is enabled, the plugin compiles every rule through the
-automaton instead. All patterns are stored in reversed byte order and matched
-through `DFA.MatchDomain`, which walks the query name backwards and accepts at
-DNS label boundaries. This naturally preserves `||domain^` anchoring semantics
-for both literal and wildcard rules without generating extra patterns.
+automaton package instead. All patterns are stored in reversed byte order, and
+matching walks the query name backwards. Literal rules are accepted at DNS label
+boundaries (`DFA.MatchDomain`). This naturally preserves `||domain^` anchoring semantics
+without generating extra patterns.
 
 The design goal is not to implement a full browser filter engine. The plugin
 focuses on the subset of AdGuard, EasyList, and hosts-style syntax that can be
@@ -43,7 +43,7 @@ This document focuses on the runtime system behavior:
 
 - how the plugin is inserted into the CoreDNS handler chain;
 - how rules flow from files into compiled snapshots;
-- how whitelist and blacklist semantics are derived from directory context;
+- how allowlist and denylist semantics are derived from directory context;
 - how reload failures, empty lists, and per-query logging are handled.
 
 The internal construction details of the suffix map and DFA still matter, but
@@ -76,8 +76,8 @@ pkg/matcher          (compositor)
   - in `matcher_mode hybrid`, classifies them as literal or wildcard, delegates
     to `suffixmap.New` and `automaton.Compile`, and combines the results behind
     a single `Matcher.Match` method;
-  - in `matcher_mode dfa`, expands literal suffix rules into DFA-safe patterns
-    and compiles the full set through `automaton.Compile`.
+  - in `matcher_mode dfa`, compiles all rules, literal and wildcard, through
+    `automaton.Compile`.
 
 The watcher, plugin handler, and CLI tool all depend on `pkg/matcher` only.
 They do not import `pkg/automaton` or `pkg/suffixmap` directly.
@@ -92,13 +92,13 @@ filterlist ServeDNS
        |
        +--> opcode != QUERY (NOTIFY, UPDATE) or no question -> next plugin
        |
-       +--> whitelist snapshot -> match? yes -> next plugin
+       +--> allowlist snapshot -> match? yes -> next plugin
        |
        +--> deny_non_allowlisted (if enabled) -> block
        |
        +--> RFC / IDNA precheck (if disable_RFC_checks=false) -> block
        |
-       +--> blacklist snapshot -> match? yes -> blocked response
+       +--> denylist snapshot -> match? yes -> blocked response
        |
        +--> no match -> next plugin
 
@@ -109,15 +109,15 @@ watcher
        +--> LoadDirectory
        |
        +--> rule selection
-       |      - blacklist: keep deny rules only
-       |      - whitelist: keep allow rules by default
-       |      - whitelist + invert_whitelist: keep deny-style rules
+       |      - denylist: keep deny rules only
+       |      - allowlist: keep allow rules by default
+       |      - allowlist + invert_allowlist: keep deny-style rules
        |
       +--> CompileRules  (hybrid: literals → suffix map, wildcards → DFA; dfa: all rules → DFA)
        |
        +--> Snapshot{Matcher, rule count, state count, sources, patterns}
        |
-       +--> atomic swap of active whitelist / blacklist snapshots
+       +--> atomic swap of active allowlist / denylist snapshots
 ```
 
 Two details are easy to miss but central to the design:
@@ -205,21 +205,21 @@ by the text of the rule. They are also shaped by the directory being compiled.
 After parsing and before matcher compilation, the watcher filters rules based on
 which directory is being compiled.
 
-Blacklist directory:
+Denylist directory:
 
 - only non-allow rules are compiled;
 - `@@` exception rules are excluded automatically;
 - downloaded AdGuard or EasyList lists work without conversion.
 
-Whitelist directory, default behavior:
+Allowlist directory, default behavior:
 
 - only `@@` exception rules are compiled;
 - this follows AdGuard-style semantics where `@@` means allow.
 
-Whitelist directory, `invert_whitelist` enabled:
+Allowlist directory, `invert_allowlist` enabled:
 
 - non-`@@` rules are compiled instead;
-- this allows simpler `||domain^` syntax in whitelist files.
+- this allows simpler `||domain^` syntax in allowlist files.
 
 This rule-selection step is a real architectural stage and should be thought of
 as part of the compile pipeline, not as a parser detail.
@@ -229,7 +229,7 @@ as part of the compile pipeline, not as a parser detail.
 For each directory, the watcher executes this pipeline:
 
 1. load and parse all supported files;
-2. filter the resulting rules for whitelist or blacklist semantics;
+2. filter the resulting rules for allowlist or denylist semantics;
 3. compile the selected rules with `matcher.CompileRules`;
 4. build a snapshot containing the Matcher, rule count, state count, sources, and patterns;
 5. publish the new snapshot atomically if compilation succeeded.
@@ -315,11 +315,11 @@ The request path is intentionally short:
    (NOTIFY, UPDATE) to the next plugin unfiltered, because their question
    names a zone, not a lookup;
 2. normalize the queried name to lowercase without the trailing root dot;
-3. match against the active whitelist matcher (suffix map first, then DFA);
+3. match against the active allowlist matcher (suffix map first, then DFA);
 4. if matched, allow the query to continue to the next plugin;
 5. if `deny_non_allowlisted` is enabled, reject every non-allowlisted name;
 6. unless `disable_RFC_checks` is set, reject names failing the RFC/IDNA checks;
-7. otherwise match against the active blacklist matcher;
+7. otherwise match against the active denylist matcher;
 8. if matched, synthesize the configured blocked response;
 9. otherwise forward unchanged to the next plugin.
 
@@ -328,14 +328,20 @@ the hot path performs no lock acquisition.
 
 ## Response Modes
 
-Blacklist hits can produce three behaviors:
+Denylist hits can produce three behaviors:
 
 - `nxdomain`: return NXDOMAIN;
 - `refuse`: return REFUSED;
-- `nullip`: return synthetic `A` and `AAAA` answers for address lookups and
-       NXDOMAIN for other query types.
+- `nullip`: return synthetic `A` and `AAAA` answers with the sinkhole addresses,
+  synthetic `HTTPS` and `SVCB` records whose address hints point to them, and an
+  empty NOERROR answer (NODATA) for all other query types. NXDOMAIN would claim
+  that the name does not exist at all, so resolvers could drop the address
+  answers as well.
 
-Whitelist hits never synthesize an answer. They simply permit the query to
+NXDOMAIN and NODATA answers carry a synthetic SOA record that limits negative
+caching to the configured `ttl`.
+
+Allowlist hits never synthesize an answer. They simply permit the query to
 continue to the next plugin.
 
 ## Debugging and Match Attribution
@@ -350,8 +356,8 @@ For that reason, the active snapshots retain:
 
 When `log_queries` is enabled (the deprecated `debug` keyword is an alias):
 
-- blacklist matches log the matching list, normalized name, source, and pattern;
-- whitelist matches log the same information;
+- denylist matches log the matching list, normalized name, source, and pattern;
+- allowlist matches log the same information;
 - unmatched queries log `no match`.
 
 Raw filesystem events from fsnotify and DFA compile-progress messages are emitted
@@ -397,11 +403,11 @@ The repository contains two realistic upstream-style sample lists in
 `testdata/filterlists/Adguard_filter_example.txt` and
 `testdata/filterlists/easylistgermany_example.txt`.
 
-Measured together as one blacklist directory on the current development
-machine (`linux/amd64`, Go `1.26.1`, AMD Ryzen 9 7900), with blacklist rule
+Measured together as one denylist directory on the current development
+machine (`linux/amd64`, Go `1.26.1`, AMD Ryzen 9 7900), with denylist rule
 selection applied and `max_states=0` to observe the uncapped compile:
 
-- parsed blacklist rules: 160798
+- parsed denylist rules: 160798
 - of those, about 99.8% are literal domain entries and about 0.2% are wildcards
 - the literal entries are stored in a hash-based suffix map (fast, bounded memory)
 - only the wildcard fraction is compiled through the DFA pipeline
@@ -424,8 +430,8 @@ conclusions from the original measurement remain relevant:
 - the `max_states` limit is an important safeguard for the DFA path.
 
 For reproducible benchmarking in the repository, see
-`BenchmarkCompileRealisticBlacklist` and
-`BenchmarkParseAndCompileRealisticBlacklist` in `realworld_bench_test.go`.
+`BenchmarkCompileRealisticDenylist` and
+`BenchmarkParseAndCompileRealisticDenylist` in `realworld_bench_test.go`.
 
 ## Metrics and Logging
 
@@ -473,8 +479,10 @@ counts that are also written to the structured compile log, so operators can
 trend matcher memory without scraping logs.
 
 In addition to metrics, every compile attempt emits a structured summary log
-that includes label, directory, outcome, rule count, state count, duration, and
-any error.
+that includes label, directory, status, rule count, state count, number of failed
+files, duration, and any error. If some list files cannot be loaded, the status is
+`partial` and the line is logged as a warning. Such a run still publishes a
+snapshot and does not increase `compile_errors_total`.
 
 ## Non-Goals
 
