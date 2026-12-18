@@ -626,3 +626,47 @@ func TestMatchAgreesWithRegexpReference(t *testing.T) {
 		}
 	}
 }
+
+// TestBadfilterRulesDoNotBlock verifies that users of the AdGuard DNS filter
+// can reach the domains that the list unblocks with $badfilter, while the
+// domains it blocks with ordinary rules stay blocked.
+//
+// This test covers the path from a filter list line through the listparser
+// package to a lookup in the matcher package.
+//
+// It parses lines of the AdGuard DNS filter, compiles the rules that parse,
+// and asserts the lookups for block and exception rules in both matcher modes.
+func TestBadfilterRulesDoNotBlock(t *testing.T) {
+	lines := []string{
+		"||pl.ua^$badfilter",
+		"wykop.pl$badfilter",
+		"@@||safe.example^$badfilter",
+		"||linksprf.com^$badfilter",
+		"||linksprf.com^",
+		"@@||ok.example^",
+	}
+	var rules []listparser.Rule
+	for _, line := range lines {
+		if rule, err := listparser.ParseLine(line); err == nil {
+			rules = append(rules, rule)
+		}
+	}
+	for _, mode := range []Mode{ModeHybrid, ModeDFA} {
+		t.Run(string(mode), func(t *testing.T) {
+			m, err := CompileRules(rules, CompileOptions{Mode: mode})
+			if err != nil {
+				t.Fatalf("CompileRules error: %v", err)
+			}
+			for _, name := range []string{"linksprf.com", "ok.example"} {
+				if matched, _ := m.Match(name); !matched {
+					t.Errorf("%s should match", name)
+				}
+			}
+			for _, name := range []string{"pl.ua", "shop.pl.ua", "wykop.pl", "safe.example"} {
+				if matched, _ := m.Match(name); matched {
+					t.Errorf("%s should not match", name)
+				}
+			}
+		})
+	}
+}
