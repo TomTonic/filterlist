@@ -9,6 +9,34 @@ on the [releases page](https://github.com/TomTonic/filterlist/releases).
 Each entry aggregates everything that changed since the previous entry,
 grouped per the release-notes guidelines in `AGENTS.md`.
 
+## [v0.6.0] - 2026-12-27
+
+This release changes which names existing lists block. Most changes unblock names that the list authors never meant to block.
+
+### New Features
+- **Exceptions in denylists (#119)**: `@@` rules in a denylist file now cancel blocking rules of the same file. Previously they were ignored, so the AdGuard DNS filter blocked 101 names that it explicitly excludes, such as `api.taboola.com`. Each list speaks only for itself: what another list blocks stays blocked. To allow a name regardless of all denylists, add it to the allowlist.
+- **`$important` (#119)**: A blocking rule with this modifier applies despite an exception in the same denylist file, unless the exception has it as well. Previously the modifier had no effect.
+- **`$badfilter` (#110, #111, #113, #119)**: A rule with this modifier disables the rules of the same file that are otherwise identical. `||example.com^$badfilter` disables `||example.com^`. `filterlist-check validate --verbose` prints the disabled rules. Thanks to @AmmarBasha2011 for the first part.
+
+### Changed Behavior
+- **`$badfilter` rules no longer block (#110)**: They blocked exactly the domain that the list author wanted to unblock. With the AdGuard DNS filter, this affected `wykop.pl` and everything below the public suffix `pl.ua`. Allowlist entries that you added as a workaround are no longer needed.
+- **`linksprf.com` is no longer blocked by the AdGuard DNS filter (#113)**: The list disables its own rule with `$badfilter`. To keep the domain blocked, add it to a file of your own.
+- **A single `|` excludes subdomains (#118)**: `|example.com^` now matches only `example.com`. Previously it was treated like `||example.com^`. In an allowlist, such `@@` rules therefore allow fewer names than before; use `@@||example.com^` to include subdomains.
+- **Lists in both directories**: If you added a denylist file to the allowlist directory only to apply its exceptions, you can remove it there. In the allowlist, its exceptions still override all other lists and the RFC name check.
+- **Rule counts include exceptions (#119)**: This applies to the metric `denylist_rules` and to `rules=` in the compile summary of the denylist. A denylist directory that contains only exceptions is reported as `status=empty`.
+
+### Architectural Changes
+- **Precedence is decided after a match (#118, #119)**: Exceptions and start-anchored rules are stored in the same suffix map and DFAs as all other rules. The matcher checks them only when a rule matches, so the lookup time stays about the same.
+- **Go API**: `listparser.Rule` has the new fields `StartAnchored`, `List`, and `Important`, and `matcher.CompileOptions` has the new field `Exceptions`. `listparser.ParseFile` applies `$badfilter` rules itself.
+- **Documentation**: The README is restructured for operators (#107), and outdated examples and design notes are corrected (#108).
+
+### Source Code Updates
+- Bumped indirect Go module dependencies, among them `github.com/quic-go/quic-go` to v0.67.0, `github.com/prometheus/common` to v0.75.0, and `github.com/pandatix/go-abnf` to v0.6.0. Direct dependencies are unchanged.
+- No CVEs were fixed by this update batch.
+
+### CI Updates
+- Bumped `golangci/golangci-lint-action` to v10.0.0 (#112).
+
 ## [v0.5.0] - 2026-12-16
 
 ### New Features
