@@ -184,10 +184,14 @@ The watcher loads directories non-recursively through `blockloader`.
 - supported files are parsed and aggregated;
 - unreadable files are logged and skipped;
 - unreadable directories cause the directory compile to fail;
-- extension filtering happens before parsing.
+- extension filtering happens before parsing;
+- `$badfilter` rules are applied after all files are parsed, so the file order
+  does not matter.
 
-`blockloader` delegates file parsing to `listparser.ParseFile`, which produces
-canonical `listparser.Rule` values.
+`blockloader` delegates file parsing to `listparser.ParseFileResult`, which produces
+canonical `listparser.Rule` values and the `$badfilter` rules of the file.
+`listparser.DisableRules` then removes the rules of the directory that a
+`$badfilter` rule names. Directories do not affect each other.
 
 ### Canonical Rule Model
 
@@ -195,7 +199,10 @@ Each parsed rule carries:
 
 - `Pattern`: canonical domain pattern used for automaton compilation;
 - `Source`: `path:line` for diagnostics and debug logging;
-- `IsAllow`: whether the source rule was an exception rule (`@@...`).
+- `IsAllow`: whether the source rule was an exception rule (`@@...`);
+- `Identity`: the rule as written, with normalized case and modifiers. A
+  `$badfilter` rule is compared with it, because AdGuard treats `example.com`
+  and `||example.com^` as different rules although their `Pattern` is the same.
 
 This is important because allow-versus-block semantics are not determined only
 by the text of the rule. They are also shaped by the directory being compiled.

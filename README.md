@@ -75,7 +75,7 @@ go build -o build/filterlist-check ./cmd/filterlist-check
 ./build/filterlist-check validate --list /etc/coredns/denylist.d
 ```
 
-With `--verbose`, it also prints each skipped rule with its line number.
+With `--verbose`, it also prints each skipped or disabled rule with its line number.
 
 ## Filter Lists
 
@@ -115,6 +115,16 @@ Exception rules in a downloaded denylist are therefore not applied, unless the f
 - `://example.com^` is treated like `||example.com^`.
 - These modifiers are accepted but have no effect: `$important`, `$document`, `$all`, `$popup`, `$match-case`, `$first-party` (`$1p`), and `$third-party` (`$3p`).
 
+### Disabling rules with `$badfilter`
+
+A rule with `$badfilter` matches nothing itself. It disables the rules that are identical apart from this modifier, in all files of the same directory: `||example.com^$badfilter` disables `||example.com^`.
+
+- Rules are compared as written, including their other modifiers. `||example.com^$badfilter` does not disable `example.com`, `||ads.example.com^`, `||example.com^$important`, or the hosts entry `0.0.0.0 example.com`.
+- `@@||example.com^$badfilter` disables only the exception rule `@@||example.com^`.
+- Platform hints such as `!+ PLATFORM(...)` are comments, so a `$badfilter` rule below one applies as well.
+
+To keep a domain blocked although a list disables its rule, add it to a file of your own in a different notation, such as `example.com` instead of `||example.com^`.
+
 ### Skipped rules
 
 Rules that need more than the DNS name are skipped, not partially applied:
@@ -124,7 +134,6 @@ Rules that need more than the DNS name are skipped, not partially applied:
 | Cosmetic, scriptlet, and HTML rules | `example.com##.banner`, `example.com#%#//scriptlet(...)`, `$$script[...]` |
 | Paths and URLs | `\|\|example.com/path^`, `/ads/banner` |
 | Other modifiers | `\|\|example.com^$script`, `\|\|example.com^$domain=example.org` |
-| `$badfilter` rules, which disable another rule and block nothing themselves | `\|\|example.com^$badfilter` |
 | Regular expressions | `/^ads[0-9]+\./` |
 
 For each file, one warning counts the skipped rules by reason. To see the single rules, run `filterlist-check validate --verbose` or use the CoreDNS debug log.

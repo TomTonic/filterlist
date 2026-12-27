@@ -235,6 +235,7 @@ func TestParseLineReportsSkipReason(t *testing.T) {
 		{"||example.com/path^", skipPath},
 		{"://example.com/path", skipPath},
 		{"||example.com^$script", skipModifier},
+		{"||example.com^$~badfilter", skipModifier},
 		{"example.com##.banner", skipNonNetwork},
 		{"192.168.1.5 nas.example.com", skipHostsIP},
 		{"0.0.0.0 exam!ple.com", skipInvalidName},
@@ -572,45 +573,123 @@ func TestParseLineHashCommentsWithMarkers(t *testing.T) {
 
 // TestParseLineBadfilterRule verifies that users who keep AdGuard lists with
 // $badfilter rules do not end up blocking the names those rules were meant to
-// unblock, by asserting that such a rule is skipped instead of turned into a
-// blocking rule for its domain.
+// unblock, and that such a rule names exactly the rule its author meant.
 //
 // This covers the rule parser in the filterlist plugin, which turns each line of
 // a list file into one blocking or allow rule. A $badfilter line disables another
 // rule that is identical apart from the modifier; it never matches a query.
 //
-// The test expects the badfilter rule to be reported as skipped with its own
-// reason, in every position the modifier can take: alone, after @@, next to a
-// no-op or unsupported modifier, negated, and with different letter case.
+// The test expects no rule but the identity of the rule to disable, in every
+// position the modifier can take: alone, after @@, next to a no-op or
+// unsupported modifier, and with different letter case.
 func TestParseLineBadfilterRule(t *testing.T) {
 	tests := []struct {
 		name  string
 		input string
+		want  string
 	}{
-		{"blocks nothing on its own", "||example.com^$badfilter"},
-		{"with public suffix", "||pl.ua^$badfilter"},
-		{"without anchors", "wykop.pl$badfilter"},
-		{"as exception rule", "@@||example.com^$badfilter"},
-		{"next to no-op modifier", "||example.com^$important,badfilter"},
-		{"before no-op modifier", "||example.com^$badfilter,match-case"},
-		{"next to unsupported modifier", "||example.com^$script,badfilter"},
-		{"negated", "||example.com^$~badfilter"},
-		{"upper case", "||example.com^$BadFilter"},
-		{"with spaces", "||example.com^$ important , badfilter "},
+		{"blocks nothing on its own", "||example.com^$badfilter", "||example.com^"},
+		{"with public suffix", "||pl.ua^$badfilter", "||pl.ua^"},
+		{"without anchors", "wykop.pl$badfilter", "wykop.pl"},
+		{"as exception rule", "@@||example.com^$badfilter", "@@||example.com^"},
+		{"next to no-op modifier", "||example.com^$important,badfilter", "||example.com^$important"},
+		{"before no-op modifier", "||example.com^$badfilter,match-case", "||example.com^$match-case"},
+		{"next to unsupported modifier", "||example.com^$script,badfilter", "||example.com^$script"},
+		{"upper case", "||Example.com^$BadFilter", "||example.com^"},
+		{"with spaces", "||example.com^$ important , badfilter ", "||example.com^$important"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := ParseLine(tt.input)
-			if err == nil {
-				t.Fatalf("ParseLine(%q) = rule, want skip", tt.input)
+			got, ok := badfilterTarget(err)
+			if !ok {
+				t.Fatalf("ParseLine(%q) error = %v, want a badfilter rule", tt.input, err)
 			}
-			if errors.Is(err, errSkip) {
-				t.Fatalf("ParseLine(%q) = errSkip, want skip reason for badfilter", tt.input)
-			}
-			if got := reasonOf(err); got != skipBadfilter {
-				t.Fatalf("ParseLine(%q) reason = %q, want %q", tt.input, got, skipBadfilter)
+			if got != tt.want {
+				t.Fatalf("ParseLine(%q) target = %q, want %q", tt.input, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestDisableRules verifies that users get a rule removed when a list author
+// disables it with $badfilter, and keep every rule that merely looks similar.
+//
+// This test covers the matching of $badfilter rules to their targets in the
+// listparser package.
+//
+// It parses one ordinary and one $badfilter rule and asserts whether the
+// ordinary rule survives.
+func TestDisableRules(t *testing.T) {
+	tests := []struct {
+		name      string
+		rule      string
+		badfilter string
+		disabled  bool
+	}{
+		{"disables identical rule", "||example.com^", "||example.com^$badfilter", true},
+		{"disables rule in other case", "||EXAMPLE.com^", "||example.com^$badfilter", true},
+		{"disables identical exception", "@@||example.com^", "@@||example.com^$badfilter", true},
+		{"disables wildcard rule", "||ads*.example.com^", "||ads*.example.com^$badfilter", true},
+		{"disables same modifiers in other order", "||example.com^$popup,important", "||example.com^$important,badfilter,popup", true},
+		{"disables modifier alias", "||example.com^$3p", "||example.com^$third-party,badfilter", true},
+		{"disables negated opposite", "||example.com^$~first-party", "||example.com^$third-party,badfilter", true},
+		{"ignores empty modifier list", "||example.com^$", "||example.com^$badfilter", true},
+		{"keeps subdomain", "||ads.example.com^", "||example.com^$badfilter", false},
+		{"keeps parent domain", "||example.com^", "||ads.example.com^$badfilter", false},
+		{"keeps block rule for exception", "||example.com^", "@@||example.com^$badfilter", false},
+		{"keeps exception for block rule", "@@||example.com^", "||example.com^$badfilter", false},
+		{"keeps rule with more modifiers", "||example.com^$important", "||example.com^$badfilter", false},
+		{"keeps rule with fewer modifiers", "||example.com^", "||example.com^$important,badfilter", false},
+		{"keeps rule with other party", "||example.com^$first-party", "||example.com^$third-party,badfilter", false},
+		{"keeps rule written differently", "||example.com^", "example.com$badfilter", false},
+		{"keeps hosts entry", "0.0.0.0 example.com", "||example.com^$badfilter", false},
+		{"keeps hosts entry without target", "0.0.0.0 example.com", "$badfilter", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rule, err := ParseLine(tt.rule)
+			if err != nil {
+				t.Fatalf("ParseLine(%q) unexpected error: %v", tt.rule, err)
+			}
+			_, err = ParseLine(tt.badfilter)
+			target, ok := badfilterTarget(err)
+			if !ok {
+				t.Fatalf("ParseLine(%q) error = %v, want a badfilter rule", tt.badfilter, err)
+			}
+			kept := DisableRules([]Rule{rule}, []Badfilter{{Target: target}}, nil)
+			if got := len(kept) == 0; got != tt.disabled {
+				t.Errorf("%q disables %q = %v, want %v", tt.badfilter, tt.rule, got, tt.disabled)
+			}
+		})
+	}
+}
+
+// TestParseFileResultBadfilters verifies that operators do not see $badfilter
+// rules reported as unsupported, because they are applied.
+//
+// This test covers the file parser of the listparser package.
+//
+// It asserts that ParseFileResult returns the $badfilter rule with its source
+// next to the ordinary rule and logs no warning.
+func TestParseFileResultBadfilters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "list.txt")
+	if err := os.WriteFile(path, []byte("||example.com^\n! comment\n||example.com^$badfilter\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile error: %v", err)
+	}
+	logger := &testLogger{warnFunc: func(format string, args ...interface{}) {
+		t.Errorf("unexpected warning: "+format, args...)
+	}}
+	result, err := ParseFileResult(path, logger)
+	if err != nil {
+		t.Fatalf("ParseFileResult error: %v", err)
+	}
+	if len(result.Rules) != 1 {
+		t.Errorf("got rules %+v, want one", result.Rules)
+	}
+	want := Badfilter{Target: "||example.com^", Source: path + ":3"}
+	if len(result.Badfilters) != 1 || result.Badfilters[0] != want {
+		t.Errorf("got badfilters %+v, want %+v", result.Badfilters, want)
 	}
 }
 
