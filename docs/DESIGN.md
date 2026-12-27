@@ -340,7 +340,27 @@ The request path is intentionally short:
 6. unless `disable_RFC_checks` is set, reject names failing the RFC/IDNA checks;
 7. otherwise match against the active denylist matcher;
 8. if matched, synthesize the configured blocked response;
-9. otherwise forward unchanged to the next plugin.
+9. otherwise forward unchanged to the next plugin;
+10. if `check_cname` is enabled, check the answer of the next plugin.
+
+### CNAME Check
+
+For step 10, the next plugin gets a `dns.ResponseWriter` that inspects the
+CNAME records in the answer section and replaces the answer if a target is
+denied. Without `check_cname`, the writer is passed on unchanged.
+
+- Only the denylist decides. Targets on the allowlist are exempt, and the RFC
+  check does not apply to targets. Queries for allowlisted names are not checked.
+- `Matcher.MatchTarget` also applies the exceptions for the queried name to the
+  target, within the same list. Without this, 39 of the 117 excluded names of the
+  AdGuard DNS filter that had a CNAME record on 2026-12-27 would be blocked again.
+- The original answer is not modified, because the `cache` plugin may hold it.
+  If `filterlist` runs before `cache`, cached answers are checked as well, so
+  list changes take effect immediately.
+- `match_duration_seconds` includes the check, but not the time that the next
+  plugin takes.
+- Addresses in `A` and `AAAA` records and targets of `HTTPS` and `SVCB` records
+  are not checked.
 
 The plugin stores the currently active matcher snapshots in atomic state, so
 the hot path performs no lock acquisition.
@@ -469,6 +489,7 @@ the total query volume):
 - `allowlisted`: allowlist matched and the query was forwarded;
 - `forwarded`: no rule matched and the query was forwarded unchanged;
 - `blocked_denylist`: denylist matched and the query was blocked;
+- `blocked_cname`: a CNAME record in the answer points to a denied name;
 - `blocked_rfc`: the query name failed the RFC 1035 / IDNA check;
 - `blocked_unlisted`: blocked by the `deny_non_allowlisted` policy.
 

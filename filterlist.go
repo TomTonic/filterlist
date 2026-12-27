@@ -62,6 +62,9 @@ type ActionConfig struct {
 // names are accepted by the RFC check. It has no effect when DisableRFCChecks
 // is true, since the whole RFC validation step is then skipped.
 //
+// CheckCNAME also blocks names whose answer contains a CNAME record that points
+// to a name on the denylist. It is false by default.
+//
 // MatcherMode selects how compiled rules are represented at runtime.
 // "hybrid" (the default) keeps literal domains in a suffix map and compiles
 // only wildcard patterns into a DFA. "dfa" compiles all rules into one DFA,
@@ -81,6 +84,7 @@ type Config struct {
 	DenyNonAllowlisted bool
 	DisableRFCChecks   bool
 	StrictRFCNames     bool
+	CheckCNAME         bool
 	MatcherMode        matcher.Mode
 }
 
@@ -191,7 +195,8 @@ func (rf *Plugin) GetDenylist() *matcher.Matcher {
 // response writer, and DNS message for the current query. ServeDNS returns the
 // DNS rcode written to the client together with any write error; whitelist
 // matches are forwarded, blacklist matches are blocked according to Action, and
-// unmatched queries are delegated to the next plugin. Messages with an opcode
+// unmatched queries are delegated to the next plugin. With Config.CheckCNAME, the
+// answer of the next plugin is blocked if it is an alias of a denied name. Messages with an opcode
 // other than QUERY (NOTIFY, UPDATE) and messages without a question are never
 // filtered and are passed to the next plugin unchanged.
 func (rf *Plugin) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
@@ -246,7 +251,8 @@ func (rf *Plugin) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 	}
 
 	// Check denylist
-	if dl := rf.loadDenylist(); dl.matcher != nil {
+	dl := rf.loadDenylist()
+	if dl.matcher != nil {
 		if matched, ruleIDs := dl.matcher.Match(name); matched {
 			rf.recordOutcome(metrics.ResultBlockedDenylist, start)
 			if rf.Config.LogQueries {
@@ -254,6 +260,12 @@ func (rf *Plugin) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 			}
 			return rf.respondBlocked(w, r, qname, qtype)
 		}
+	}
+
+	// The query name is fine, but it may be an alias of a denied name. Zone
+	// transfers are not lookups and may span several messages.
+	if rf.Config.CheckCNAME && dl.matcher != nil && qtype != dns.TypeAXFR && qtype != dns.TypeIXFR {
+		return rf.forwardWithCNAMECheck(ctx, w, r, name, dl, start)
 	}
 
 	// No match — forward to next plugin
@@ -270,6 +282,12 @@ func (rf *Plugin) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 // time on the match_duration histogram, bucketed by whether the query was
 // forwarded or blocked. It is a no-op when metrics are disabled.
 func (rf *Plugin) recordOutcome(result string, start time.Time) {
+	rf.recordOutcomeTime(result, time.Since(start))
+}
+
+// recordOutcomeTime is recordOutcome for a decision whose matching time is not
+// one continuous span, because the answer had to be awaited in between.
+func (rf *Plugin) recordOutcomeTime(result string, matchTime time.Duration) {
 	if rf.metrics == nil {
 		return
 	}
@@ -278,7 +296,7 @@ func (rf *Plugin) recordOutcome(result string, start time.Time) {
 	if result != metrics.ResultAllowlisted && result != metrics.ResultForwarded {
 		latency = metrics.LatencyBlocked
 	}
-	rf.metrics.MatchDuration.WithLabelValues(latency).Observe(time.Since(start).Seconds())
+	rf.metrics.MatchDuration.WithLabelValues(latency).Observe(matchTime.Seconds())
 }
 
 // respondBlocked generates a blocked response based on the configured action.

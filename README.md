@@ -154,12 +154,22 @@ At least one of `allowlist_dir` and `denylist_dir` is required. All other direct
 | `denylist_dir DIR` | – | Directory with denylist files |
 | `invert_allowlist` | not set | Use `\|\|domain^` instead of `@@\|\|domain^` in allowlist files |
 | `deny_non_allowlisted on\|off` | `off` | Block every name that is not on the allowlist |
+| `check_cname on\|off` | `off` | Also block names whose answer is an alias (CNAME) of a name on the denylist |
 | `disable_RFC_checks on\|off` | `off` | Do not check query names against RFC 1035 and IDNA rules |
 | `strict_rfc_names on\|off` | `off` | Also block all names with underscores |
 
 By default, the name check accepts one underscore at the start of a label, as in `_dmarc.example.com`.
 
 > **Caution:** `strict_rfc_names on` applies to every domain. It breaks service discovery (DNS-SD), DMARC, DKIM, and SRV lookups. To block such names for one domain only, use a denylist rule such as `||_dns-sd._udp.home.arpa^`.
+
+#### Aliases of blocked names
+
+Some trackers hide behind a name of the visited site: `metrics.shop.example` is not on any list, but its CNAME record points to `shop.tracker.example`, which is. With `check_cname on`, `filterlist` checks the CNAME records of each answer and blocks the query if one of them points to a name on the denylist.
+
+- The query is sent to the next plugin first, so the upstream server sees it even if the answer is blocked.
+- Names on the allowlist are never checked. If a CNAME target is on the allowlist, it is skipped.
+- An `@@` rule for the queried name also applies to its CNAME targets, but only against rules of the same denylist file.
+- The upstream server must return the CNAME records. Some routers and VPN resolvers remove them, and the check then has no effect.
 
 ### Blocked queries
 
@@ -195,7 +205,7 @@ If a compile fails, the previous rules stay active. At startup, there are no pre
 3. With `deny_non_allowlisted on`, all other names are **blocked**.
 4. Names that violate RFC 1035 or IDNA rules are **blocked**, unless `disable_RFC_checks` is `on`.
 5. Names on the denylist are **blocked**.
-6. All other names are **forwarded**.
+6. All other names are **forwarded**. With `check_cname on`, the answer is **blocked** if a CNAME record in it points to a name on the denylist.
 
 "Forwarded" means that the next plugin in the chain handles the query.
 
@@ -239,6 +249,7 @@ Each query increases `queries_total` once, with one of these values for `result`
 | `allowlisted` | Forwarded, because the name is on the allowlist |
 | `forwarded` | Forwarded, because no rule matched |
 | `blocked_denylist` | Blocked by the denylist |
+| `blocked_cname` | Blocked, because the name is an alias of a name on the denylist |
 | `blocked_rfc` | Blocked, because the name is invalid |
 | `blocked_unlisted` | Blocked by `deny_non_allowlisted` |
 

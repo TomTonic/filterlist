@@ -797,3 +797,49 @@ func TestExceptionsInDenylist(t *testing.T) {
 		}
 	}
 }
+
+// TestMatchTarget verifies that an exception for a name keeps it reachable even
+// if it is an alias of a blocked name, as list authors intend it.
+//
+// This test covers the lookup of CNAME targets in the matcher package.
+//
+// It asserts in both matcher modes whether the target of an alias is blocked, and
+// that only the rule for the target is reported.
+func TestMatchTarget(t *testing.T) {
+	rules := []listparser.Rule{
+		{Pattern: "tracker.example", List: "a"},
+		{Pattern: "ok.shop.example", List: "a", IsAllow: true},
+		{Pattern: "other.shop.example", List: "b", IsAllow: true},
+		{Pattern: "vip.example", List: "a", Important: true},
+		{Pattern: "denied.shop.example", List: "a"},
+	}
+	tests := []struct {
+		name, target, alias string
+		want                []uint32
+	}{
+		{"blocks target of ordinary name", "x.tracker.example", "metrics.shop.example", []uint32{0}},
+		{"frees target of excepted name", "x.tracker.example", "ok.shop.example", nil},
+		{"ignores exception of other list", "x.tracker.example", "other.shop.example", []uint32{0}},
+		{"blocks target of important rule", "vip.example", "ok.shop.example", []uint32{3}},
+		{"does not report rules for the alias", "x.tracker.example", "denied.shop.example", []uint32{0}},
+		{"does not block for the alias alone", "cdn.example", "denied.shop.example", nil},
+	}
+	for _, mode := range []Mode{ModeHybrid, ModeDFA} {
+		m, err := CompileRules(rules, CompileOptions{Mode: mode, Exceptions: true})
+		if err != nil {
+			t.Fatalf("CompileRules error: %v", err)
+		}
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("%s in %s mode", tt.name, mode), func(t *testing.T) {
+				matched, ids := m.MatchTarget(tt.target, tt.alias)
+				if matched != (tt.want != nil) || !slices.Equal(ids, tt.want) {
+					t.Errorf("MatchTarget(%q, %q) = %v %v, want %v", tt.target, tt.alias, matched, ids, tt.want)
+				}
+			})
+		}
+	}
+	var none *Matcher
+	if matched, _ := none.MatchTarget("x.example", "y.example"); matched {
+		t.Error("nil matcher should not match")
+	}
+}
