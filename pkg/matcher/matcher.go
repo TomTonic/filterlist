@@ -31,6 +31,10 @@
 // "*.<pattern>" variants, which caused exponential DFA state growth when the
 // original pattern already contained wildcards.
 //
+// Start-anchored rules ("|example.com^") are stored like all others. Only when
+// one of them matches, Match checks whether it did so from the beginning of the
+// name. Names that no rule matches therefore cost nothing extra.
+//
 // Example usage:
 //
 //	m, err := matcher.CompileRules(rules, matcher.CompileOptions{MaxStates: 200000})
@@ -111,6 +115,33 @@ type Matcher struct {
 	literals     *suffixmap.SuffixMap // nil in pure DFA mode
 	dfas         []groupDFA
 	literalCount int
+	anchors      map[uint32]startAnchor // start-anchored rules by rule ID
+}
+
+// startAnchor is the condition that a start-anchored rule adds to a match of its
+// pattern, which alone would also accept subdomains.
+type startAnchor struct {
+	prefix string // the pattern up to its first '*'
+	whole  bool   // the pattern has no '*', so prefix must be the complete name
+}
+
+// newStartAnchor derives the condition from a canonical pattern.
+func newStartAnchor(pattern string) startAnchor {
+	prefix, _, hasWildcard := strings.Cut(pattern, "*")
+	return startAnchor{prefix: prefix, whole: !hasWildcard}
+}
+
+// holds reports whether the pattern matches input from its beginning, provided
+// that it matches input or one of its parent domains.
+//
+// Comparing the prefix is enough: what follows the first '*' was found behind
+// the prefix in the parent domain, so it also follows the prefix at the
+// beginning of input, and the '*' covers whatever is in between.
+func (a startAnchor) holds(input string) bool {
+	if len(input) < len(a.prefix) || a.whole && len(input) != len(a.prefix) {
+		return false
+	}
+	return strings.EqualFold(input[:len(a.prefix)], a.prefix)
 }
 
 // groupDFA is the compiled DFA of one pattern group.
@@ -146,7 +177,8 @@ type patternGroup struct {
 // package, in a separate DFA for each kind of open pattern.
 // In pure DFA mode, every rule is compiled through the automaton. MaxStates and
 // CompileTimeout apply to all DFAs together.
-// Rule indices are used as rule IDs for match attribution.
+// Rule indices are used as rule IDs for match attribution. Rules with
+// StartAnchored set match only from the beginning of a name.
 //
 // All DFA patterns are stored in reversed form so that
 // [automaton.DFA.MatchDomain] can walk the input backwards and check
@@ -167,9 +199,13 @@ func CompileRules(rules []listparser.Rule, opts CompileOptions) (*Matcher, error
 	literalEntries := make(map[string][]uint32)
 	var dfaPatterns []automaton.Pattern
 	wildcardCount := 0
+	anchors := make(map[uint32]startAnchor)
 
 	for i, r := range rules {
 		pattern := strings.ToLower(r.Pattern)
+		if r.StartAnchored {
+			anchors[uint32(i)] = newStartAnchor(pattern)
+		}
 		isWildcard := strings.Contains(pattern, "*")
 		if isWildcard {
 			wildcardCount++
@@ -189,7 +225,7 @@ func CompileRules(rules []listparser.Rule, opts CompileOptions) (*Matcher, error
 		return nil, err
 	}
 
-	m := &Matcher{dfas: dfas, literalCount: len(literalEntries)}
+	m := &Matcher{dfas: dfas, literalCount: len(literalEntries), anchors: anchors}
 	if mode != ModeDFA {
 		m.literals = suffixmap.New(literalEntries)
 	}
@@ -299,7 +335,24 @@ func (m *Matcher) Match(input string) (matched bool, ruleIDs []uint32) {
 		ruleIDs = slices.Concat(ruleIDs, ids)
 	}
 
+	if matched && len(m.anchors) > 0 {
+		ruleIDs = m.dropUnanchored(input, ruleIDs)
+		matched = len(ruleIDs) > 0
+	}
 	return matched, ruleIDs
+}
+
+// dropUnanchored removes the start-anchored rules that matched only a parent
+// domain of input. It copies ruleIDs before a change, because they may be shared.
+func (m *Matcher) dropUnanchored(input string, ruleIDs []uint32) []uint32 {
+	misses := func(id uint32) bool {
+		anchor, ok := m.anchors[id]
+		return ok && !anchor.holds(input)
+	}
+	if !slices.ContainsFunc(ruleIDs, misses) {
+		return ruleIDs
+	}
+	return slices.DeleteFunc(slices.Clone(ruleIDs), misses)
 }
 
 // StateCount returns the number of states of all DFAs held by the matcher.

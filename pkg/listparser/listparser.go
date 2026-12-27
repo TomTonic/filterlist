@@ -5,6 +5,7 @@
 //   - Domain filters: "example.com", "||example.com^", "||sub.example.com^"
 //   - Exception rules: "@@||example.com^"
 //   - Wildcards: "||*.ads.example.com^", "ads*.example.com"
+//   - Start anchors: "|example.com^", which excludes subdomains
 //   - Partial names: "||countly.", "||countly-", "-ads1.", ".example.com^", "-ads.example.com^"
 //   - Hosts entries: "0.0.0.0 example.com", "127.0.0.1 example.com"
 //   - $badfilter rules, which disable another rule and match nothing themselves;
@@ -50,8 +51,12 @@ const (
 type Rule struct {
 	// Pattern is the canonical domain pattern.
 	// It uses a restricted subset: literal chars, '*' for wildcard sequences,
-	// '.' for literal dot. Implicitly anchored as a full-match.
+	// '.' for literal dot. It matches a complete name and, unless StartAnchored
+	// is set, also the subdomains of such a name.
 	Pattern string
+	// StartAnchored is true if Pattern must match from the beginning of the
+	// name ("|example.com^"), so that subdomains do not match.
+	StartAnchored bool
 	// Source is the origin of this rule, typically "filepath:line".
 	Source string
 	// IsAllow is true for exception/whitelist rules (@@).
@@ -372,7 +377,7 @@ func ParseLine(line string) (Rule, error) {
 	}
 
 	// Parse AdGuard/EasyList domain pattern
-	pattern, err := parseAdGuardPattern(work)
+	pattern, startAnchored, err := parseAdGuardPattern(work)
 	if err != nil {
 		return Rule{}, err
 	}
@@ -381,7 +386,12 @@ func ParseLine(line string) (Rule, error) {
 		return Rule{}, fmt.Errorf("empty pattern after parsing: %s", truncate(line))
 	}
 
-	return Rule{Pattern: pattern, IsAllow: isAllow, Identity: ruleIdentity(work, modifiers, isAllow)}, nil
+	return Rule{
+		Pattern:       pattern,
+		StartAnchored: startAnchored,
+		IsAllow:       isAllow,
+		Identity:      ruleIdentity(work, modifiers, isAllow),
+	}, nil
 }
 
 // ruleIdentity builds the text by which a $badfilter rule names its target.
@@ -521,10 +531,11 @@ func extraHostsDomains(line string, isAllow bool) []Rule {
 }
 
 // parseAdGuardPattern converts an AdGuard/EasyList pattern string into a
-// canonical domain pattern. Returns an error for unsupported constructs.
-func parseAdGuardPattern(s string) (string, error) {
+// canonical domain pattern and reports whether a single '|' anchors it at the
+// beginning of the name. Returns an error for unsupported constructs.
+func parseAdGuardPattern(s string) (pattern string, startAnchored bool, err error) {
 	if s == "" {
-		return "", errors.New("empty pattern")
+		return "", false, errors.New("empty pattern")
 	}
 
 	// Strip leading || (domain anchor)
@@ -560,7 +571,7 @@ func parseAdGuardPattern(s string) (string, error) {
 	// We keep leading * because it means "match any subdomain prefix"
 
 	if s == "" {
-		return "", errors.New("empty pattern after stripping anchors")
+		return "", false, errors.New("empty pattern after stripping anchors")
 	}
 
 	s = strings.ToLower(s)
@@ -571,35 +582,36 @@ func parseAdGuardPattern(s string) (string, error) {
 	if needsIDNConversion(s) {
 		ascii, err := toASCII(s)
 		if err != nil {
-			return "", skipf(skipInvalidName, "IDN conversion failed for %s: %w", truncate(s), err)
+			return "", false, skipf(skipInvalidName, "IDN conversion failed for %s: %w", truncate(s), err)
 		}
 		s = ascii
 	}
 
 	// Check for path components — we only handle domain filters
 	if strings.ContainsAny(s, "/:?=&") {
-		return "", skipf(skipPath, "path-based rule not supported: %s", truncate(s))
+		return "", false, skipf(skipPath, "path-based rule not supported: %s", truncate(s))
 	}
 
 	// Validate remaining characters: allow DNS chars + wildcard
 	for _, r := range s {
 		if !isDNSChar(r) && r != '*' {
-			return "", skipf(skipInvalidName, "invalid character %q in pattern: %s", r, truncate(s))
+			return "", false, skipf(skipInvalidName, "invalid character %q in pattern: %s", r, truncate(s))
 		}
 	}
 
 	expanded := expandPartialName(s, hasAnchor || hasStartAnchor, openEnd)
 	if !hasAnchor && !strings.ContainsAny(s, "*.") && !strings.HasSuffix(expanded, "*") {
 		// Single label without anchor — not useful as a domain filter
-		return "", skipf(skipInvalidName, "single label without anchor not supported: %s", s)
+		return "", false, skipf(skipInvalidName, "single label without anchor not supported: %s", s)
 	}
 
 	s = expanded
 	if err := validatePatternRFC(s); err != nil {
-		return "", skipf(skipInvalidName, "invalid domain pattern %q: %w", truncate(s), err)
+		return "", false, skipf(skipInvalidName, "invalid domain pattern %q: %w", truncate(s), err)
 	}
 
-	return s, nil
+	// A leading '*' matches any beginning, which makes the anchor meaningless.
+	return s, hasStartAnchor && !hasAnchor && s[0] != '*', nil
 }
 
 // expandPartialName adds the wildcards implied by a rule that names only part

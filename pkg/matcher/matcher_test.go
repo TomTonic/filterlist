@@ -447,6 +447,27 @@ func TestPartialNameRules(t *testing.T) {
 			noMatch: []string{"axyz1.example.com", "foo.example.com"},
 		},
 		{
+			rule:    "|a.klaviyo.com^",
+			match:   []string{"a.klaviyo.com", "A.Klaviyo.com"},
+			noMatch: []string{"x.a.klaviyo.com", "xa.klaviyo.com", "klaviyo.com", "a.klaviyo.com.example"},
+		},
+		{
+			rule:    "|piwik.",
+			match:   []string{"piwik.example.com", "piwik.org"},
+			noMatch: []string{"x.piwik.example.com", "xpiwik.example.com", "piwik"},
+		},
+		{
+			rule:    "|c.blue.*.com^|",
+			match:   []string{"c.blue.example.com", "c.blue.a.b.com"},
+			noMatch: []string{"x.c.blue.example.com", "c.blue.example.org"},
+		},
+		{
+			// The '*' already covers any beginning, so the anchor changes nothing.
+			rule:    "|*-ads.example.com^",
+			match:   []string{"x-ads.example.com", "a.x-ads.example.com"},
+			noMatch: []string{"ads.example.com"},
+		},
+		{
 			rule:    ".bbelements.com^",
 			match:   []string{"x.bbelements.com", "a.b.bbelements.com"},
 			noMatch: []string{"bbelements.com", "xbbelements.com", "x.bbelements.com.example"},
@@ -583,8 +604,8 @@ func TestLimitsApplyToAllDFAsTogether(t *testing.T) {
 //
 // This test covers the matcher package across pattern groups and modes.
 //
-// It asserts that random patterns over a small alphabet report the same rule
-// IDs as equivalent regular expressions.
+// It asserts that random patterns over a small alphabet, with and without start
+// anchor, report the same rule IDs as equivalent regular expressions.
 func TestMatchAgreesWithRegexpReference(t *testing.T) {
 	rng := rand.New(rand.NewSource(1)) //nolint:gosec // reproducible test data, not security relevant
 	randomString := func(alphabet string, maxLen int) string {
@@ -601,7 +622,12 @@ func TestMatchAgreesWithRegexpReference(t *testing.T) {
 		for i := range rules {
 			rules[i].Pattern = randomString("a_.-*", 6)
 			expr := strings.ReplaceAll(regexp.QuoteMeta(rules[i].Pattern), `\*`, ".*")
-			reference[i] = regexp.MustCompile(`^(.*\.)?` + expr + "$")
+			subdomains := `(.*\.)?`
+			if rng.Intn(2) == 0 {
+				rules[i].StartAnchored = true
+				subdomains = ""
+			}
+			reference[i] = regexp.MustCompile("^" + subdomains + expr + "$")
 		}
 		for _, mode := range []Mode{ModeHybrid, ModeDFA} {
 			m, err := CompileRules(rules, CompileOptions{Mode: mode})

@@ -102,6 +102,7 @@ Exception rules in a downloaded denylist are therefore not applied, unless the f
 |---|---|---|
 | `\|\|example.com^`, `example.com` | `example.com`, `www.example.com` | `myexample.com` |
 | `0.0.0.0 example.com` (hosts format) | `example.com`, `www.example.com` | `myexample.com` |
+| `\|example.com^` | `example.com` | `www.example.com` |
 | `\|\|ads*.example.com^` | `ads1.example.com`, `ads1.foo.example.com` | `myads.example.com` |
 | `\|\|*.example.com^`, `.example.com^` | `www.example.com` | `example.com` |
 | `-ads.example.com^` | `x-ads.example.com` | `ads.example.com` |
