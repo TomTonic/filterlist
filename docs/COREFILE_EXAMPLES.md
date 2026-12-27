@@ -284,6 +284,37 @@ queried name or the CNAME target to the allowlist:
 denylist match name=metrics.shop.example cname=shop.tracker.example rule=ads.txt:42 (tracker.example)
 ```
 
+## Block Names by Their IP Address
+
+Enable `check_ip on` to block every name that resolves to an IP address on the
+denylist. The addresses can come from a downloaded list or a file of your own:
+
+```txt
+! /etc/coredns/denylist.d/addresses.txt
+||192.0.2.1^
+||2001:db8::1^
+/^198\.51\.100\.\d{1,3}$/
+```
+
+```txt
+. {
+    filterlist {
+        allowlist_dir /etc/coredns/allowlist.d
+        denylist_dir /etc/coredns/denylist.d
+        check_ip on
+    }
+    cache
+    forward . 8.8.8.8
+}
+```
+
+If a site no longer works, set `log_queries` to find the rule, and add the
+queried name or the address to the allowlist:
+
+```text
+denylist match name=shop.example ip=192.0.2.1 rule=addresses.txt:2 (192.0.2.1)
+```
+
 ## Deny by Default — Block Non-Allowlisted Names
 
 Enable `deny_non_allowlisted on` to block every query that is not explicitly

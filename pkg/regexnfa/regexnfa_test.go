@@ -102,7 +102,7 @@ func TestParseAgreesWithRegexpOnRandomExpressions(t *testing.T) {
 		}
 		reference := regexp.MustCompile(expr.String())
 		n, err := Parse(expr.String())
-		if err != nil && !errors.Is(err, ErrNoName) {
+		if err != nil && !errors.Is(err, ErrNoTarget) {
 			t.Fatalf("Parse(%q) error: %v", expr.String(), err)
 		}
 		for range 30 {
@@ -141,9 +141,9 @@ func TestUnusableExpressions(t *testing.T) {
 		{"empty expression", ``, "empty"},
 		{"too many elements", `((abcdefghij){30}){30}`, "elements"},
 		{"too many states", `(a|b).{20}c`, "DFA states"},
-		{"URL", `^https?:\/\/ads\.`, ErrNoName.Error()},
-		{"address with port", `^192\.0\.2\.[12]:443$`, ErrNoName.Error()},
-		{"nothing can match", `a^b`, ErrNoName.Error()},
+		{"URL", `^https?:\/\/ads\.`, ErrNoTarget.Error()},
+		{"address with port", `^192\.0\.2\.[12]:443$`, ErrNoTarget.Error()},
+		{"nothing can match", `a^b`, ErrNoTarget.Error()},
 		{"hash value", `^(a|c)\.[0-9a-f]{56}\.com$`, ""},
 		{"address range", `^192\.0\.2\.\d{1,3}`, ""},
 		{"optional colon", `^ads[:.]`, ""},

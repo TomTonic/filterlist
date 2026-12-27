@@ -426,6 +426,44 @@ func TestChainBlocksAliasOfBlockedName(t *testing.T) {
 	}
 }
 
+// TestChainBlocksDeniedAddress verifies that a user does not reach a server whose IP
+// address is denied, whatever its name, neither on the first lookup nor from the
+// cache.
+//
+// It belongs to the CoreDNS integration of filterlist: with check_ip on, the plugin
+// replaces an answer that the cache plugin may hold or store.
+//
+// For both plugin orders, it denies the address that the upstream returns for
+// every name, and expects NXDOMAIN for ok.example twice, but the upstream answer
+// before the address is denied.
+func TestChainBlocksDeniedAddress(t *testing.T) {
+	for _, order := range chainOrders {
+		t.Run(order.name, func(t *testing.T) {
+			addr, denyDir := startChainServer(t, order.cacheFirst, "check_ip on")
+			waitForBlock(t, addr)
+
+			q := new(dns.Msg)
+			q.SetQuestion("before.example.", dns.TypeA)
+			if resp := exchange(t, addr, q); resp.Rcode != dns.RcodeSuccess || len(resp.Answer) != 1 {
+				t.Errorf("before.example: got %v, want the upstream answer", resp)
+			}
+
+			rules := []byte("/^192\\.0\\.2\\.[0-3]$/\n||probe.example^\n")
+			if err := os.WriteFile(filepath.Join(denyDir, "addresses.txt"), rules, 0o600); err != nil {
+				t.Fatalf("write address list: %v", err)
+			}
+			waitForProbeBlocked(t, addr)
+
+			q.SetQuestion("ok.example.", dns.TypeA)
+			for _, attempt := range []string{"first", "second"} {
+				if resp := exchange(t, addr, q.Copy()); resp.Rcode != dns.RcodeNameError || len(resp.Answer) != 0 {
+					t.Errorf("%s lookup: got %v, want NXDOMAIN without answer", attempt, resp)
+				}
+			}
+		})
+	}
+}
+
 // TestChainSendsOneAnswerPerBlockedQuery verifies that a user whose query is
 // blocked receives exactly one answer, whichever block action is configured.
 //

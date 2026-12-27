@@ -3,6 +3,7 @@ package matcher
 import (
 	"fmt"
 	"math/rand"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -931,5 +932,103 @@ func TestManyRegexesStaySmall(t *testing.T) {
 	}
 	if matched, ids := m.Match("ab1.cxd7.eqf.net"); !matched || len(ids) != 3 {
 		t.Errorf("got %v %v, want 3 matching rules", matched, ids)
+	}
+}
+
+// TestMatchAddr verifies that users can block IP addresses with single addresses
+// and regular expressions, and that rules for names do not block addresses.
+//
+// This test covers the path from a filter list line through the listparser
+// package to an address lookup in the matcher package.
+//
+// It compiles two lists with rules of all kinds and asserts for both matcher modes
+// which rules block an address, also with exceptions for the names that lead to it.
+func TestMatchAddr(t *testing.T) {
+	lists := [][]string{{
+		`||192.0.2.1^`,             // 0
+		`||2001:DB8::1^`,           // 1
+		`/^192\.0\.2\.[1-3]$/`,     // 2
+		`/^10\./`,                  // 3
+		`/^2001:db8:5:/`,           // 4
+		`/^[0-9]+\./`,              // 5: for names only
+		`||0.2.7^`,                 // 6: for names only
+		`||198.51.100.*`,           // 7: for names only
+		`@@||192.0.2.3^`,           // 8
+		`@@||good.example^`,        // 9
+		`||203.0.113.9^$important`, // 10
+		`@@/^2001:db8:5:.*:1$/`,    // 11
+	}, {
+		`0.0.0.0 192.0.2.3`, // 12
+		`||192.0.2.1^`,      // 13
+	}}
+	var rules []listparser.Rule
+	for i, lines := range lists {
+		for _, line := range lines {
+			rule, err := listparser.ParseLine(line)
+			if err != nil {
+				t.Fatalf("ParseLine(%q) error: %v", line, err)
+			}
+			rule.List = string(rune('a' + i))
+			rules = append(rules, rule)
+		}
+	}
+	tests := []struct {
+		addr  string
+		names []string
+		want  []uint32
+	}{
+		{"192.0.2.1", nil, []uint32{0, 2, 13}},
+		{"::ffff:192.0.2.1", nil, []uint32{0, 2, 13}},
+		{"192.0.2.1", []string{"x.example", "www.good.example"}, []uint32{13}},
+		{"192.0.2.3", nil, []uint32{12}},
+		{"192.0.2.7", nil, nil},
+		{"198.51.100.7", nil, nil},
+		{"8.8.8.8", nil, nil},
+		{"10.1.2.3", nil, []uint32{3}},
+		{"2001:db8::1", nil, []uint32{1}},
+		{"2001:db8:5::2", nil, []uint32{4}},
+		{"2001:db8:5::1", nil, nil},
+		{"203.0.113.9", []string{"good.example"}, []uint32{10}},
+	}
+	for _, mode := range []Mode{ModeHybrid, ModeDFA} {
+		m, err := CompileRules(rules, CompileOptions{Mode: mode, Exceptions: true})
+		if err != nil {
+			t.Fatalf("CompileRules error: %v", err)
+		}
+		for range 2 { // The first pass must not change the stored rule IDs.
+			for _, tt := range tests {
+				matched, ids := m.MatchAddr(netip.MustParseAddr(tt.addr), tt.names...)
+				got := slices.Sorted(slices.Values(ids))
+				if matched != (len(tt.want) > 0) || !slices.Equal(got, tt.want) {
+					t.Errorf("mode %s, %s for %v: got %v %v, want %v", mode, tt.addr, tt.names, matched, got, tt.want)
+				}
+			}
+		}
+		if matched, _ := m.Match("192.0.2.2.nip.example"); !matched {
+			t.Errorf("mode %s: a name with digits does not match the rule for such names", mode)
+		}
+	}
+	var none *Matcher
+	if matched, _ := none.MatchAddr(netip.MustParseAddr("192.0.2.1")); matched {
+		t.Error("nil matcher matched")
+	}
+}
+
+// TestAddressRegexLeavesNameLookupAlone verifies that users do not pay for rules
+// about IP addresses with slower lookups of names.
+//
+// This test covers the assignment of regular expressions in the matcher package.
+//
+// It asserts that an expression for a few addresses needs no DFA.
+func TestAddressRegexLeavesNameLookupAlone(t *testing.T) {
+	m, err := CompileRules([]listparser.Rule{{Pattern: "62.76.25.2(7|8)", Regex: true}}, CompileOptions{})
+	if err != nil {
+		t.Fatalf("CompileRules error: %v", err)
+	}
+	if states := m.StateCount(); states != 0 {
+		t.Errorf("StateCount() = %d, want 0", states)
+	}
+	if matched, _ := m.MatchAddr(netip.MustParseAddr("62.76.25.27")); !matched {
+		t.Error("the address does not match")
 	}
 }

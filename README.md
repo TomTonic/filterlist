@@ -130,6 +130,25 @@ A rule between two slashes is a regular expression: `/^ads[0-9]+\./` matches `ad
 
 Regular expressions are compiled into DFAs (state machines), so a lookup takes a similar time for one expression as for many. An expression that would need too many states, such as `/(a|b).{20}c/`, is skipped.
 
+### IP addresses
+
+Rules for IP addresses need [`check_ip on`](#denied-ip-addresses). They then block every name whose answer contains such an address.
+
+| Rule | Matches |
+|---|---|
+| `\|\|192.0.2.1^`, `192.0.2.1` | This IPv4 address |
+| `\|\|2001:db8::1^`, `\|\|[2001:db8::1]^` | This IPv6 address, however it is written |
+| `/^192\.0\.2\.\d{1,3}$/` | All addresses in `192.0.2.0/24` |
+| `/^2001:db8:/` | All IPv6 addresses that start with `2001:db8:` in their shortest form |
+
+A regular expression applies to addresses only if it is clearly meant for them:
+
+- For IPv4, it contains no letters and matches at most 16.7 million addresses (a `/8` network). `/^[0-9]+\./` therefore applies to names only.
+- For IPv6, it contains a colon and no letters other than `a` to `f`.
+- If it matches at most 2,048 IPv4 addresses, it no longer applies to names, even with `check_ip off`.
+
+Wildcards such as `||192.0.2.*` do not match addresses.
+
 ### Disabling rules with `$badfilter`
 
 A rule with `$badfilter` matches nothing itself. It disables the rules of the same file that are identical apart from this modifier: `||example.com^$badfilter` disables `||example.com^`.
@@ -149,7 +168,7 @@ Rules that need more than the DNS name are skipped, not partially applied:
 | Cosmetic, scriptlet, and HTML rules | `example.com##.banner`, `example.com#%#//scriptlet(...)`, `$$script[...]` |
 | Paths and URLs | `\|\|example.com/path^`, `/ads/banner` |
 | Other modifiers | `\|\|example.com^$script`, `\|\|example.com^$domain=example.org` |
-| Regular expressions that cannot match a domain name | `/^https:\/\/ads\./`, `/^192\.0\.2\.1:443$/` |
+| Regular expressions that cannot match a domain name or IP address | `/^https:\/\/ads\./`, `/^192\.0\.2\.1:443$/` |
 | Regular expressions with unsupported syntax or too many states | `/^(?!www)ads/`, `/(a\|b).{20}c/` |
 
 For each file, one warning counts the skipped rules by reason. To see the single rules, run `filterlist-check validate --verbose` or use the CoreDNS debug log.
@@ -167,6 +186,7 @@ At least one of `allowlist_dir` and `denylist_dir` is required. All other direct
 | `invert_allowlist` | not set | Use `\|\|domain^` instead of `@@\|\|domain^` in allowlist files |
 | `deny_non_allowlisted on\|off` | `off` | Block every name that is not on the allowlist |
 | `check_cname on\|off` | `off` | Also block names whose answer is an alias (CNAME) of a name on the denylist |
+| `check_ip on\|off` | `off` | Also block names whose answer contains an IP address on the denylist |
 | `disable_RFC_checks on\|off` | `off` | Do not check query names against RFC 1035 and IDNA rules |
 | `strict_rfc_names on\|off` | `off` | Also block all names with underscores |
 
@@ -182,6 +202,15 @@ Some trackers hide behind a name of the visited site: `metrics.shop.example` is 
 - Names on the allowlist are never checked. If a CNAME target is on the allowlist, it is skipped.
 - An `@@` rule for the queried name also applies to its CNAME targets, but only against rules of the same denylist file.
 - The upstream server must return the CNAME records. Some routers and VPN resolvers remove them, and the check then has no effect.
+
+#### Denied IP addresses
+
+Some lists also contain the IP addresses of advertising or malware servers, which stay the same when their operators register new names. With `check_ip on`, `filterlist` checks the addresses in each answer and blocks the query if one of them is on the denylist. This includes the address hints in `HTTPS` and `SVCB` records.
+
+- One denied address is enough to block the whole answer.
+- Many websites can share one address, and addresses change their owner. If a site no longer works, set `log_queries` to find the rule, and add the name or the address to the allowlist.
+- Names on the allowlist are never checked. An `@@` rule for a name also applies to its addresses, but only against rules of the same denylist file.
+- Programs that connect to an address without a DNS query are not affected.
 
 ### Blocked queries
 
@@ -217,7 +246,7 @@ If a compile fails, the previous rules stay active. At startup, there are no pre
 3. With `deny_non_allowlisted on`, all other names are **blocked**.
 4. Names that violate RFC 1035 or IDNA rules are **blocked**, unless `disable_RFC_checks` is `on`.
 5. Names on the denylist are **blocked**.
-6. All other names are **forwarded**. With `check_cname on`, the answer is **blocked** if a CNAME record in it points to a name on the denylist.
+6. All other names are **forwarded**. With `check_cname on`, the answer is **blocked** if a CNAME record in it points to a name on the denylist, and with `check_ip on` if it contains an IP address on the denylist.
 
 "Forwarded" means that the next plugin in the chain handles the query.
 
@@ -262,6 +291,7 @@ Each query increases `queries_total` once, with one of these values for `result`
 | `forwarded` | Forwarded, because no rule matched |
 | `blocked_denylist` | Blocked by the denylist |
 | `blocked_cname` | Blocked, because the name is an alias of a name on the denylist |
+| `blocked_ip` | Blocked, because the answer contains an IP address on the denylist |
 | `blocked_rfc` | Blocked, because the name is invalid |
 | `blocked_unlisted` | Blocked by `deny_non_allowlisted` |
 

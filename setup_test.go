@@ -63,6 +63,18 @@ func TestConfigWarnings(t *testing.T) {
 			wantMatch: "check_cname has no effect",
 		},
 		{
+			name:      "warns on check_ip without denylist",
+			cfg:       Config{MaxStates: 1000, CheckIP: true, AllowlistDir: "/allow"},
+			wantCount: 1,
+			wantMatch: "check_ip but no denylist_dir",
+		},
+		{
+			name:      "warns on check_ip with deny_non_allowlisted",
+			cfg:       Config{MaxStates: 1000, CheckIP: true, DenyNonAllowlisted: true, AllowlistDir: "/allow", DenylistDir: "/deny"},
+			wantCount: 1,
+			wantMatch: "check_ip has no effect",
+		},
+		{
 			name:      "no check_cname warning with denylist",
 			cfg:       Config{MaxStates: 1000, CheckCNAME: true, DenylistDir: "/deny"},
 			wantCount: 0,
@@ -641,24 +653,31 @@ func TestParseConfigRejectsInvalidMatcherMode(t *testing.T) {
 	}
 }
 
-// TestParseConfigCheckCNAME verifies that operators can switch the check of
-// CNAME targets on and off, and that it is off unless they ask for it.
+// TestParseConfigAnswerChecks verifies that operators can switch the checks of
+// CNAME targets and IP addresses on and off separately, and that both are off
+// unless they ask for them.
 //
-// This test covers the plugin Corefile parsing for the check_cname directive.
+// This test covers the plugin Corefile parsing for the directives check_cname and
+// check_ip.
 //
-// It asserts the resulting Config.CheckCNAME value and an error for other values.
-func TestParseConfigCheckCNAME(t *testing.T) {
+// It asserts the resulting Config values and an error for other values.
+func TestParseConfigAnswerChecks(t *testing.T) {
 	tests := []struct {
 		name      string
 		directive string
-		want      bool
+		wantCNAME bool
+		wantIP    bool
 		wantErr   bool
 	}{
-		{"is off by default", "", false, false},
-		{"is enabled by on", "check_cname on", true, false},
-		{"is disabled by off", "check_cname off", false, false},
-		{"rejects other values", "check_cname maybe", false, true},
-		{"rejects a missing value", "check_cname", false, true},
+		{"are off by default", "", false, false, false},
+		{"check_cname is enabled by on", "check_cname on", true, false, false},
+		{"check_cname is disabled by off", "check_cname off", false, false, false},
+		{"check_cname rejects other values", "check_cname maybe", false, false, true},
+		{"check_cname rejects a missing value", "check_cname", false, false, true},
+		{"check_ip is enabled by on", "check_ip on", false, true, false},
+		{"check_ip is disabled by off", "check_ip off", false, false, false},
+		{"check_ip rejects other values", "check_ip maybe", false, false, true},
+		{"check_ip rejects a missing value", "check_ip", false, false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -667,8 +686,8 @@ func TestParseConfigCheckCNAME(t *testing.T) {
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("parseConfig error = %v, want error: %v", err, tt.wantErr)
 			}
-			if err == nil && cfg.CheckCNAME != tt.want {
-				t.Errorf("CheckCNAME = %v, want %v", cfg.CheckCNAME, tt.want)
+			if err == nil && (cfg.CheckCNAME != tt.wantCNAME || cfg.CheckIP != tt.wantIP) {
+				t.Errorf("CheckCNAME = %v, CheckIP = %v, want %v and %v", cfg.CheckCNAME, cfg.CheckIP, tt.wantCNAME, tt.wantIP)
 			}
 		})
 	}

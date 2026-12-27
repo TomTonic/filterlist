@@ -304,14 +304,30 @@ each combination of open and anchored ends. They differ from the DFAs above:
   that has already matched, which could double its size per expression.
 - `^` and `$` may occur anywhere in an expression, as in `(^|\.)ads(\.|$)`.
 
-The 11 usable expressions of the AdGuard DNS filter add about 230 states.
-
 The parser checks each expression on its own and skips it if it cannot match a
-domain name or needs more than 2,000 states. A single expression therefore cannot
-make the compile of a whole directory fail. The DFA alphabet includes the colon,
-which no domain name contains, for matching IPv6 addresses later (#117).
+domain name or IP address, or needs more than 2,000 states. A single expression
+therefore cannot make the compile of a whole directory fail.
 Names with other characters outside the alphabet match an expression only if it
 is open at its end and matches before that character.
+
+Rules for IP addresses are looked up with `Matcher.MatchAddr` in separate
+structures:
+
+- A hash table holds single addresses. It also holds the addresses of regular
+  expressions that match at most 2,048 IPv4 addresses. These expressions are not
+  compiled into the DFAs for names. This applies to all 8 usable address
+  expressions of the AdGuard DNS filter, which match 1,263 addresses in total.
+- DFAs, separate for IPv4 and IPv6, hold the other expressions that are meant for
+  addresses, such as `^10\.` or `^2001:db8:`. They compare the text of an address,
+  for which the DFA alphabet includes the colon. Without such expressions, they do
+  not exist.
+
+`regexnfa.NFA.Targets` decides what an expression is meant for. An expression that
+matches more IPv4 addresses than a `/8` network has is not applied to addresses:
+`^[0-9]+\.` is meant for names such as `123.example`, but would block every
+address. For the decision, `Targets` counts the matching addresses without trying
+all of them: how many match after some octets depends only on the states of the
+NFA at that point, so each situation is counted once.
 
 Start-anchored rules (`|example.com^`) are stored like all others. If one of them
 matches, `Matcher.Match` also checks that the name begins with the pattern up to
@@ -366,16 +382,18 @@ The request path is intentionally short:
 7. otherwise match against the active denylist matcher;
 8. if matched, synthesize the configured blocked response;
 9. otherwise forward unchanged to the next plugin;
-10. if `check_cname` is enabled, check the answer of the next plugin.
+10. if `check_cname` or `check_ip` is enabled, check the answer of the next plugin.
 
-### CNAME Check
+### Answer Check
 
-For step 10, the next plugin gets a `dns.ResponseWriter` that inspects the
-CNAME records in the answer section and replaces the answer if a target is
-denied. Without `check_cname`, the writer is passed on unchanged.
+For step 10, the next plugin gets a `dns.ResponseWriter` that inspects the answer
+section and replaces the answer if it contains a denied CNAME target
+(`check_cname`) or IP address (`check_ip`). Without both directives, the writer is
+passed on unchanged.
 
-- Only the denylist decides. Targets on the allowlist are exempt, and the RFC
-  check does not apply to targets. Queries for allowlisted names are not checked.
+- Only the denylist decides. Targets and addresses on the allowlist are exempt,
+  and the RFC check does not apply to targets. Queries for allowlisted names are
+  not checked.
 - `Matcher.MatchTarget` also applies the exceptions for the queried name to the
   target, within the same list. Without this, 39 of the 117 excluded names of the
   AdGuard DNS filter that had a CNAME record on 2026-12-27 would be blocked again.
@@ -384,8 +402,13 @@ denied. Without `check_cname`, the writer is passed on unchanged.
   list changes take effect immediately.
 - `match_duration_seconds` includes the check, but not the time that the next
   plugin takes.
-- Addresses in `A` and `AAAA` records and targets of `HTTPS` and `SVCB` records
-  are not checked.
+- Addresses come from `A` and `AAAA` records and from the hints in `HTTPS` and
+  `SVCB` records, because clients may connect to a hint without another query.
+  Targets of `HTTPS` and `SVCB` records are not checked.
+- Exceptions and allowlist entries for the owner of an address record also apply to
+  its address. The owner differs from the queried name at the end of a CNAME chain.
+- One denied address blocks the whole answer. Removing only this address would
+  need changes to a possibly signed record set.
 
 The plugin stores the currently active matcher snapshots in atomic state, so
 the hot path performs no lock acquisition.
@@ -516,6 +539,7 @@ the total query volume):
 - `forwarded`: no rule matched and the query was forwarded unchanged;
 - `blocked_denylist`: denylist matched and the query was blocked;
 - `blocked_cname`: a CNAME record in the answer points to a denied name;
+- `blocked_ip`: the answer contains a denied IP address;
 - `blocked_rfc`: the query name failed the RFC 1035 / IDNA check;
 - `blocked_unlisted`: blocked by the `deny_non_allowlisted` policy.
 
