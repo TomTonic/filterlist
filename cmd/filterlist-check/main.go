@@ -72,7 +72,7 @@ Validate flags:
   --list DIR         List directory to validate (repeatable, at least one)
 	--matcher-mode M   Matcher mode: hybrid or dfa (default: hybrid)
   --max-states N     Maximum DFA states (0 disables the cap, default: 200000)
-  --verbose          Print each skipped rule with its line number`)
+  --verbose          Print each skipped or disabled rule with its line number`)
 }
 
 // cliLogger adapts blockloader warnings to the CLI stderr stream.
@@ -109,7 +109,7 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	fs.Var(&lists, "list", "list directory to validate (repeatable)")
 	matcherMode := fs.String("matcher-mode", string(matcher.ModeHybrid), "matcher mode: hybrid or dfa")
 	maxStates := fs.Int("max-states", 200000, "maximum DFA states (0 disables limit)")
-	verbose := fs.Bool("verbose", false, "print each skipped rule")
+	verbose := fs.Bool("verbose", false, "print each skipped or disabled rule")
 	if err := fs.Parse(args); err != nil {
 		writef(stderr, "validate parse error: %v\n", err)
 		return 1
