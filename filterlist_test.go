@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/coredns/caddy"
+	"github.com/coredns/coredns/plugin"
 	"github.com/miekg/dns"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
@@ -413,7 +414,14 @@ func assertNegativeCachingSOA(t *testing.T, msg *dns.Msg, owner string, wantTTL 
 	}
 }
 
-// TestServeDNSBlacklistRefuse verifies that blocked users can receive REFUSED responses in the CoreDNS plugin path by asserting that a blacklist hit returns dns.RcodeRefused.
+// TestServeDNSBlacklistRefuse verifies that a user whose query is blocked with
+// the refuse action is told so by a REFUSED answer.
+//
+// It belongs to the blocking path of the CoreDNS plugin, whose return value tells
+// the server whether the client still needs an answer.
+//
+// It expects REFUSED in the sent answer and a returned code that CoreDNS takes as
+// "already answered".
 func TestServeDNSBlacklistRefuse(t *testing.T) {
 	next := &mockNextHandler{}
 	rf := &Plugin{
@@ -430,8 +438,11 @@ func TestServeDNSBlacklistRefuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code != dns.RcodeRefused {
-		t.Errorf("expected REFUSED, got %d", code)
+	if w.msg == nil || w.msg.Rcode != dns.RcodeRefused {
+		t.Errorf("sent answer = %v, want REFUSED", w.msg)
+	}
+	if !plugin.ClientWrite(code) {
+		t.Errorf("returned code %s makes CoreDNS send a second answer", dns.RcodeToString[code])
 	}
 }
 

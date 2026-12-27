@@ -193,7 +193,9 @@ func (rf *Plugin) GetDenylist() *matcher.Matcher {
 //
 // The ctx, w, and r parameters are the standard CoreDNS request context,
 // response writer, and DNS message for the current query. ServeDNS returns the
-// DNS rcode written to the client together with any write error; whitelist
+// DNS rcode written to the client together with any write error, except that it
+// returns dns.RcodeSuccess after sending REFUSED, because CoreDNS would otherwise
+// answer a second time. Whitelist
 // matches are forwarded, blacklist matches are blocked according to Action, and
 // unmatched queries are delegated to the next plugin. With Config.CheckCNAME, the
 // answer of the next plugin is blocked if it is an alias of a denied name. Messages with an opcode
@@ -299,7 +301,9 @@ func (rf *Plugin) recordOutcomeTime(result string, matchTime time.Duration) {
 	rf.metrics.MatchDuration.WithLabelValues(latency).Observe(matchTime.Seconds())
 }
 
-// respondBlocked generates a blocked response based on the configured action.
+// respondBlocked sends the blocked response for the configured action. The
+// returned code tells CoreDNS that the client has its answer; it differs from the
+// code sent to the client if the action is refuse.
 func (rf *Plugin) respondBlocked(w dns.ResponseWriter, r *dns.Msg, qname string, qtype uint16) (int, error) {
 	m := new(dns.Msg)
 	m.SetReply(r)
@@ -361,6 +365,11 @@ func (rf *Plugin) respondBlocked(w dns.ResponseWriter, r *dns.Msg, qname string,
 	err := w.WriteMsg(m)
 	if err != nil {
 		return dns.RcodeServerFailure, err
+	}
+	if !plugin.ClientWrite(m.Rcode) {
+		// CoreDNS would take this code, e.g. REFUSED, as "nothing written yet"
+		// and send a second answer.
+		return dns.RcodeSuccess, nil
 	}
 	return m.Rcode, nil
 }
