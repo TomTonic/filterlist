@@ -195,7 +195,7 @@ By default, allowlist files use the `@@` exception prefix from AdGuard syntax (`
 
 With `invert_allowlist`, allowlist files contain plain blocking-style rules like `||safe.example.com^` and those are compiled into the allowlist matcher. Without it, only `@@`-prefixed rules are used as allowlist entries.
 
-Denylist directories are unaffected by this flag — they always exclude `@@` exception rules so that downloaded AdGuard and EasyList files work without conversion.
+Denylist directories are unaffected by this flag — their `@@` rules are exceptions to the blocking rules of the same file, so downloaded AdGuard and EasyList files work without conversion.
 
 ## RFC / IDNA Name Validation (default: on)
 

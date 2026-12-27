@@ -184,14 +184,12 @@ The watcher loads directories non-recursively through `blockloader`.
 - supported files are parsed and aggregated;
 - unreadable files are logged and skipped;
 - unreadable directories cause the directory compile to fail;
-- extension filtering happens before parsing;
-- `$badfilter` rules are applied after all files are parsed, so the file order
-  does not matter.
+- extension filtering happens before parsing.
 
-`blockloader` delegates file parsing to `listparser.ParseFileResult`, which produces
-canonical `listparser.Rule` values and the `$badfilter` rules of the file.
-`listparser.DisableRules` then removes the rules of the directory that a
-`$badfilter` rule names. Directories do not affect each other.
+`blockloader` delegates file parsing to `listparser.ParseFile`, which produces
+canonical `listparser.Rule` values. It also removes the rules that a
+`$badfilter` rule of the same file names. A list speaks only for itself: neither
+`$badfilter` nor exceptions in a denylist affect the rules of other files.
 
 ### Canonical Rule Model
 
@@ -202,9 +200,11 @@ Each parsed rule carries:
   the name, so that subdomains do not match;
 - `Source`: `path:line` for diagnostics and debug logging;
 - `IsAllow`: whether the source rule was an exception rule (`@@...`);
-- `Identity`: the rule as written, with normalized case and modifiers. A
-  `$badfilter` rule is compared with it, because AdGuard treats `example.com`
-  and `||example.com^` as different rules although their `Pattern` is the same.
+- `Important`: whether the rule has the `$important` modifier;
+- `List`: the file of the rule, to which its exceptions are limited.
+
+`$badfilter` rules are compared with the rule as written, not with its `Pattern`,
+because AdGuard treats `example.com` and `||example.com^` as different rules.
 
 This is important because allow-versus-block semantics are not determined only
 by the text of the rule. They are also shaped by the directory being compiled.
@@ -216,8 +216,12 @@ which directory is being compiled.
 
 Denylist directory:
 
-- only non-allow rules are compiled;
-- `@@` exception rules are excluded automatically;
+- all rules are compiled together, with their exceptions (`@@`);
+- if a blocking rule matches, `Matcher.Match` drops it when an exception of the
+  same file matches as well, unless only the blocking rule is `$important`; the
+  name is blocked if a blocking rule remains;
+- the RFC check and `deny_non_allowlisted` come first, so exceptions do not
+  bypass them;
 - downloaded AdGuard or EasyList lists work without conversion.
 
 Allowlist directory, default behavior:

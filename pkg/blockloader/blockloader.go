@@ -12,13 +12,10 @@ import (
 
 // Result describes the outcome of loading one filter list directory.
 type Result struct {
-	// Rules holds the combined rules of all files that loaded successfully,
-	// without the rules that a $badfilter rule in one of these files disables.
+	// Rules holds the combined rules of all files that loaded successfully.
 	Rules []listparser.Rule
 	// LoadedFiles counts the files whose rules are part of Rules.
 	LoadedFiles int
-	// DisabledRules counts the rules that were removed because of $badfilter.
-	DisabledRules int
 	// FailedFiles counts supported files that were rejected as a whole, for
 	// example because they are unreadable or exceed a parser limit. A value
 	// above zero means that Rules is incomplete.
@@ -46,11 +43,7 @@ func LoadDirectory(dir string, logger listparser.Logger) ([]listparser.Rule, err
 // unreadable files or skipped parse issues. A file that cannot be loaded does
 // not cause an error: it is logged, counted in Result.FailedFiles, and the
 // remaining files are still loaded. An error is returned only when the
-// directory itself cannot be read; the Result is then empty.
-//
-// $badfilter rules disable the identical rules of all files in dir, regardless
-// of the file order. They have no effect on other directories, and those of a
-// file that cannot be loaded are not applied. The watcher uses
+// directory itself cannot be read; the Result is then empty. The watcher uses
 // it during startup and hot reloads to make partial loads visible to operators.
 func LoadDirectoryResult(dir string, logger listparser.Logger) (Result, error) {
 	entries, err := os.ReadDir(dir)
@@ -60,7 +53,6 @@ func LoadDirectoryResult(dir string, logger listparser.Logger) (Result, error) {
 
 	var (
 		result      Result
-		badfilters  []listparser.Badfilter
 		skippedExts int
 	)
 
@@ -81,7 +73,7 @@ func LoadDirectoryResult(dir string, logger listparser.Logger) (Result, error) {
 
 		fullPath := filepath.Join(dir, name)
 
-		parsed, err := listparser.ParseFileResult(fullPath, logger)
+		rules, err := listparser.ParseFile(fullPath, logger)
 		if err != nil {
 			result.FailedFiles++
 			if logger != nil {
@@ -92,18 +84,9 @@ func LoadDirectoryResult(dir string, logger listparser.Logger) (Result, error) {
 
 		result.LoadedFiles++
 		if logger != nil {
-			logger.Infof("blockloader: %s: %d rules", fullPath, len(parsed.Rules))
+			logger.Infof("blockloader: %s: %d rules", fullPath, len(rules))
 		}
-		result.Rules = append(result.Rules, parsed.Rules...)
-		badfilters = append(badfilters, parsed.Badfilters...)
-	}
-
-	total := len(result.Rules)
-	result.Rules = listparser.DisableRules(result.Rules, badfilters, logger)
-	result.DisabledRules = total - len(result.Rules)
-	if logger != nil && len(badfilters) > 0 {
-		logger.Infof("blockloader: %s: %d $badfilter rules disabled %d rules",
-			dir, len(badfilters), result.DisabledRules)
+		result.Rules = append(result.Rules, rules...)
 	}
 
 	if logger != nil {

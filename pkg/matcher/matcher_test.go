@@ -696,3 +696,104 @@ func TestBadfilterRulesDoNotBlock(t *testing.T) {
 		})
 	}
 }
+
+// TestExceptionsInDenylist verifies that users can reach names that the author of
+// a block list excludes, without weakening the other lists they use.
+//
+// This test covers the precedence of blocking rules and exceptions in the matcher
+// package.
+//
+// It compiles the lines of one or two lists in both matcher modes and asserts
+// which names are blocked. No exception may show up among the matching rules.
+func TestExceptionsInDenylist(t *testing.T) {
+	tests := []struct {
+		name    string
+		lists   [][]string
+		blocked []string
+		free    []string
+	}{
+		{
+			"exception frees its domain only",
+			[][]string{{"||example.com^", "@@||ok.example.com^"}},
+			[]string{"example.com", "ads.example.com"},
+			[]string{"ok.example.com", "a.ok.example.com", "example.org"},
+		},
+		{
+			"start-anchored exception does not free subdomains",
+			[][]string{{"||taboola.com^", "@@|api.taboola.com^|"}},
+			[]string{"taboola.com", "x.api.taboola.com"},
+			[]string{"api.taboola.com"},
+		},
+		{
+			"exception cancels all rules of its list",
+			[][]string{{"||example.com^", "||ok.example.com^", "ok*.example.com", "@@||ok.example.com^"}},
+			[]string{"ok1.example.com"},
+			[]string{"ok.example.com"},
+		},
+		{
+			"wildcard exception",
+			[][]string{{"||ads*.example.com^", "@@||ads*.ok.example.com^"}},
+			[]string{"ads1.example.com"},
+			[]string{"ads1.ok.example.com"},
+		},
+		{
+			"exception does not affect other list",
+			[][]string{{"||example.com^"}, {"||example.com^", "||example.org^", "@@||ok.example.com^", "@@||example.org^"}},
+			[]string{"example.com", "ok.example.com"},
+			[]string{"example.org"},
+		},
+		{
+			"important rule overrides exception",
+			[][]string{{"||example.com^$important", "@@||ok.example.com^"}},
+			[]string{"example.com", "ok.example.com"},
+			nil,
+		},
+		{
+			"important exception overrides important rule",
+			[][]string{{"||example.com^$important", "@@||ok.example.com^$important"}},
+			[]string{"example.com"},
+			[]string{"ok.example.com"},
+		},
+		{
+			"exception alone blocks nothing",
+			[][]string{{"||example.org^", "@@||example.com^"}},
+			[]string{"example.org"},
+			[]string{"example.com"},
+		},
+	}
+	for _, tt := range tests {
+		var rules []listparser.Rule
+		for i, lines := range tt.lists {
+			for _, line := range lines {
+				rule, err := listparser.ParseLine(line)
+				if err != nil {
+					t.Fatalf("ParseLine(%q) error: %v", line, err)
+				}
+				rule.List = fmt.Sprintf("list%d.txt", i)
+				rules = append(rules, rule)
+			}
+		}
+		for _, mode := range []Mode{ModeHybrid, ModeDFA} {
+			t.Run(fmt.Sprintf("%s in %s mode", tt.name, mode), func(t *testing.T) {
+				m, err := CompileRules(rules, CompileOptions{Mode: mode, Exceptions: true})
+				if err != nil {
+					t.Fatalf("CompileRules error: %v", err)
+				}
+				for _, name := range tt.blocked {
+					matched, ids := m.Match(name)
+					if !matched || len(ids) == 0 {
+						t.Errorf("%s should be blocked", name)
+					}
+					if slices.ContainsFunc(ids, func(id uint32) bool { return rules[id].IsAllow }) {
+						t.Errorf("%s: exception reported as matching rule: %v", name, ids)
+					}
+				}
+				for _, name := range tt.free {
+					if matched, ids := m.Match(name); matched || len(ids) != 0 {
+						t.Errorf("%s should not be blocked, got rules %v", name, ids)
+					}
+				}
+			})
+		}
+	}
+}

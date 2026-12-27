@@ -88,11 +88,13 @@ The `@@` prefix marks exception rules. Which rules of a file are used depends on
 
 | Directory | Rules used | Example |
 |---|---|---|
-| `denylist_dir` | rules without `@@` | `\|\|ads.example.com^` |
+| `denylist_dir` | rules without `@@`, limited by the `@@` rules of the same file | `\|\|ads.example.com^` |
 | `allowlist_dir` | rules with `@@` | `@@\|\|safe.example.com^` |
 | `allowlist_dir` with `invert_allowlist` | rules without `@@` | `\|\|safe.example.com^` |
 
-Exception rules in a downloaded denylist are therefore not applied, unless the file is also in the allowlist directory.
+Each list speaks only for itself: an `@@` rule in a denylist file cancels blocking rules of the same file, but not those of other files. If two lists block a name and one of them makes an exception for it, the name stays blocked. To allow a name regardless of all denylists, add it to the allowlist.
+
+`$important` decides between the rules of a denylist file: a blocking rule with `$important` applies despite an `@@` rule, unless the `@@` rule has `$important` as well.
 
 ## Rule Syntax
 
@@ -114,17 +116,18 @@ Exception rules in a downloaded denylist are therefore not applied, unless the f
 - `*` matches any number of characters, including dots and underscores.
 - Names may contain underscores, as in `||_dns-sd._udp.home.arpa^`, and international characters, as in `||münchen.example^`.
 - `://example.com^` is treated like `||example.com^`.
-- These modifiers are accepted but have no effect: `$important`, `$document`, `$all`, `$popup`, `$match-case`, `$first-party` (`$1p`), and `$third-party` (`$3p`).
+- `$important` gives a rule precedence within its denylist file, see [Filter Lists](#filter-lists).
+- These modifiers are accepted but have no effect: `$document`, `$all`, `$popup`, `$match-case`, `$first-party` (`$1p`), and `$third-party` (`$3p`).
 
 ### Disabling rules with `$badfilter`
 
-A rule with `$badfilter` matches nothing itself. It disables the rules that are identical apart from this modifier, in all files of the same directory: `||example.com^$badfilter` disables `||example.com^`.
+A rule with `$badfilter` matches nothing itself. It disables the rules of the same file that are identical apart from this modifier: `||example.com^$badfilter` disables `||example.com^`.
 
 - Rules are compared as written, including their other modifiers. `||example.com^$badfilter` does not disable `example.com`, `||ads.example.com^`, `||example.com^$important`, or the hosts entry `0.0.0.0 example.com`.
 - `@@||example.com^$badfilter` disables only the exception rule `@@||example.com^`.
 - Platform hints such as `!+ PLATFORM(...)` are comments, so a `$badfilter` rule below one applies as well.
 
-To keep a domain blocked although a list disables its rule, add it to a file of your own in a different notation, such as `example.com` instead of `||example.com^`.
+Other files are not affected. To keep a domain blocked although a list disables its rule, add it to a file of your own.
 
 ### Skipped rules
 
@@ -222,7 +225,7 @@ All metrics have the prefix `coredns_filterlist_` and are served by the CoreDNS 
 |---|---|---|
 | `queries_total` | Counter | Queries by `result` |
 | `match_duration_seconds` | Histogram | Matching time per query by `result` (`forwarded` or `blocked`) |
-| `allowlist_rules`, `denylist_rules` | Gauge | Number of active rules |
+| `allowlist_rules`, `denylist_rules` | Gauge | Number of active rules, including the exceptions in denylists |
 | `allowlist_states`, `denylist_states` | Gauge | Number of DFA states, an indicator of memory use |
 | `compile_errors_total` | Counter | Failed loads and compiles; does not include `status=partial` |
 | `compile_duration_seconds` | Histogram | Compile times |

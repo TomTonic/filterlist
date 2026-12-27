@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -515,6 +516,7 @@ func (w *dirWatcher) compileDir(dir, label string) (Snapshot, compileReport) {
 		MaxStates:      w.cfg.MaxStates,
 		CompileTimeout: w.cfg.MaxCompileTime,
 		Mode:           w.cfg.MatcherMode,
+		Exceptions:     label == "denylist",
 		Logger:         &matcherLogger{w.cfg.Logger},
 	})
 	compileElapsed := time.Since(compileStarted)
@@ -599,15 +601,18 @@ func isUnder(path, dir string) bool {
 }
 
 // filterRulesForList selects the rules that belong in the compiled DFA for
-// the given list label. Blacklist directories always exclude exception rules
-// (@@-prefixed) so downloaded AdGuard and EasyList files work without
-// conversion. Whitelist directories use the @@-prefixed rules by default
+// the given list label. Denylist directories use all rules, because exception
+// rules (@@-prefixed) limit the blocking rules of the same file; without any
+// blocking rule there is nothing to compile. Whitelist directories use the @@-prefixed rules by default
 // (AdGuard semantics: @@ = allow); when invertWhitelist is true, non-@@
 // rules are used instead (simpler ||domain^ syntax).
 func filterRulesForList(rules []listparser.Rule, label string, invertAllowlist bool) []listparser.Rule {
 	switch label {
 	case "denylist":
-		return keepRules(rules, false)
+		if !slices.ContainsFunc(rules, func(r listparser.Rule) bool { return !r.IsAllow }) {
+			return nil
+		}
+		return rules
 	case "allowlist":
 		if invertAllowlist {
 			return keepRules(rules, false)
