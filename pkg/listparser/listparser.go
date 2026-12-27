@@ -9,7 +9,8 @@
 //   - Partial names: "||countly.", "||countly-", "-ads1.", ".example.com^", "-ads.example.com^"
 //   - Hosts entries: "0.0.0.0 example.com", "127.0.0.1 example.com"
 //   - Regular expressions: "/^ads[0-9]+\./", unless they are too complex, cannot
-//     match a domain name, or use lookarounds, backreferences, or word boundaries
+//     match a domain name or IP address, or use lookarounds, backreferences, or word boundaries
+//   - IP addresses: "||192.0.2.1^", "||2001:db8::1^", "||[2001:db8::1]^"
 //   - $badfilter rules, which disable another rule of the same file and match
 //     nothing themselves
 //
@@ -213,14 +214,14 @@ type skipReason string
 
 // Reasons for skipping a rule, worded for the log.
 const (
-	skipNonNetwork  skipReason = "cosmetic or scriptlet rule"
-	skipRegex       skipReason = "unsupported regular expression"
-	skipRegexNoName skipReason = "regular expression for URLs or addresses with port"
-	skipModifier    skipReason = "unsupported modifier"
-	skipPath        skipReason = "path-based rule"
-	skipHostsIP     skipReason = "hosts entry with other address"
-	skipInvalidName skipReason = "invalid domain name"
-	skipOther       skipReason = "other"
+	skipNonNetwork    skipReason = "cosmetic or scriptlet rule"
+	skipRegex         skipReason = "unsupported regular expression"
+	skipRegexNoTarget skipReason = "regular expression for URLs or addresses with port"
+	skipModifier      skipReason = "unsupported modifier"
+	skipPath          skipReason = "path-based rule"
+	skipHostsIP       skipReason = "hosts entry with other address"
+	skipInvalidName   skipReason = "invalid domain name"
+	skipOther         skipReason = "other"
 )
 
 // ruleError is a parse error that carries the reason for the summary.
@@ -446,8 +447,8 @@ func parseRegexRule(expr, modifiers string, isAllow bool) (Rule, error) {
 	}
 	if err != nil {
 		reason := skipRegex
-		if errors.Is(err, regexnfa.ErrNoName) {
-			reason = skipRegexNoName
+		if errors.Is(err, regexnfa.ErrNoTarget) {
+			reason = skipRegexNoTarget
 		}
 		return Rule{}, skipf(reason, "/%s/: %w", truncate(expr), err)
 	}
@@ -605,6 +606,11 @@ func parseAdGuardPattern(s string) (pattern string, startAnchored bool, err erro
 
 	s = strings.ToLower(s)
 
+	// IPv6 addresses would be taken for paths below. IPv4 addresses look like names.
+	if addr, ok := parseIPv6(s); ok && len(s) == len(body) {
+		return addr, hasStartAnchor && !hasAnchor, nil
+	}
+
 	// Convert internationalized domain names (IDN) to Punycode (ASCII).
 	// This allows filter lists to use Unicode domains like "münchen.de"
 	// which will be converted to "xn--mnchen-3ya.de" to match DNS queries.
@@ -641,6 +647,21 @@ func parseAdGuardPattern(s string) (pattern string, startAnchored bool, err erro
 
 	// A leading '*' matches any beginning, which makes the anchor meaningless.
 	return s, hasStartAnchor && !hasAnchor && s[0] != '*', nil
+}
+
+// parseIPv6 returns the canonical text of an IPv6 address, which may be enclosed
+// in brackets as in URLs.
+func parseIPv6(s string) (canonical string, ok bool) {
+	if inner, found := strings.CutPrefix(s, "["); found {
+		if s, found = strings.CutSuffix(inner, "]"); !found {
+			return "", false
+		}
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil || !addr.Is6() || addr.Zone() != "" {
+		return "", false
+	}
+	return addr.Unmap().String(), true
 }
 
 // expandPartialName adds the wildcards implied by a rule that names only part

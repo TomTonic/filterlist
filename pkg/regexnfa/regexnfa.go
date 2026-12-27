@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"regexp/syntax"
 	"slices"
-	"strings"
 )
 
 // Alphabet lists the characters that an NFA can read. The position of a
@@ -37,9 +36,9 @@ const AnyCharacter uint64 = 1<<len(Alphabet) - 1
 // are written out, so that "(.{100}){10}" does not exhaust memory.
 const maxSize = 2000
 
-// ErrNoName is returned for expressions that match no domain name, such as
-// "^https://" or "^192\.0\.2\.1:443$".
-var ErrNoName = errors.New("regular expression cannot match a domain name")
+// ErrNoTarget is returned for expressions that match neither a domain name nor an
+// IP address, such as "^https://" or "^192\.0\.2\.1:443$".
+var ErrNoTarget = errors.New("regular expression cannot match a domain name or IP address")
 
 // State is one state of an [NFA].
 type State struct {
@@ -97,7 +96,7 @@ type builder struct {
 // Parse constructs the NFA for a regular expression.
 //
 // The expr parameter is the expression without enclosing slashes. Parse returns
-// [ErrNoName] if no text over the [Alphabet] can match, and a descriptive error
+// [ErrNoTarget] if no text over the [Alphabet] can match, and a descriptive error
 // if expr is empty, invalid, too long, or uses an unsupported construct. It does
 // not limit the size of the resulting DFA; call [NFA.Check] for that.
 func Parse(expr string) (*NFA, error) {
@@ -130,7 +129,7 @@ func Parse(expr string) (*NFA, error) {
 
 	live := n.liveStates()
 	if !live[n.Start] {
-		return nil, ErrNoName
+		return nil, ErrNoTarget
 	}
 	accepting := 0
 	for _, s := range n.States {
@@ -320,17 +319,18 @@ func (n *NFA) keep(live []bool) *NFA {
 	return result
 }
 
-// Check reports whether the expression is suitable for matching domain names.
+// Check reports whether the expression is suitable for matching domain names or
+// IP addresses.
 //
 // The maxStates parameter limits the number of states that a DFA for this
-// expression alone needs before minimization. Check returns [ErrNoName] if only
-// texts with a colon match, and a descriptive error if the limit is exceeded.
+// expression alone needs before minimization. Check returns [ErrNoTarget] if
+// neither can match, and a descriptive error if the limit is exceeded.
 //
 // Parsers call it for each rule, so that a single unsuitable one can be skipped
 // instead of making the compile of a whole rule set fail.
 func (n *NFA) Check(maxStates int) error {
-	if !n.matchesName() {
-		return ErrNoName
+	if t := n.Targets(); !t.Names && !t.IPv6 && len(t.Addresses) == 0 {
+		return ErrNoTarget
 	}
 	seen := make(map[string]bool)
 	var queue [][]uint32
@@ -354,31 +354,6 @@ func (n *NFA) Check(maxStates int) error {
 		}
 	}
 	return nil
-}
-
-// matchesName reports whether an accepting state can be reached without reading
-// a colon.
-func (n *NFA) matchesName() bool {
-	colon := uint64(1) << strings.IndexByte(Alphabet, ':')
-	seen := make([]bool, len(n.States))
-	stack := []uint32{n.Start}
-	for len(stack) > 0 {
-		id := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		s := n.States[id]
-		if s.Accept {
-			return true
-		}
-		stack = append(stack, s.Epsilon...)
-		if s.Class&^colon != 0 {
-			stack = append(stack, s.To)
-		}
-	}
-	return false
 }
 
 // moves returns the different sets of states that single characters lead to from

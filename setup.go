@@ -139,11 +139,16 @@ func configWarnings(cfg *Config) []string {
 		warnings = append(warnings, "filterlist configured with deny_non_allowlisted but no allowlist_dir; every query will be blocked")
 	}
 
-	if cfg.CheckCNAME && cfg.DenylistDir == "" {
-		warnings = append(warnings, "filterlist configured with check_cname but no denylist_dir; it has no effect")
-	}
-	if cfg.CheckCNAME && cfg.DenyNonAllowlisted {
-		warnings = append(warnings, "filterlist configured with check_cname and deny_non_allowlisted; check_cname has no effect, because only allowlisted names are forwarded")
+	for _, check := range []struct {
+		directive string
+		enabled   bool
+	}{{"check_cname", cfg.CheckCNAME}, {"check_ip", cfg.CheckIP}} {
+		if check.enabled && cfg.DenylistDir == "" {
+			warnings = append(warnings, fmt.Sprintf("filterlist configured with %s but no denylist_dir; it has no effect", check.directive))
+		}
+		if check.enabled && cfg.DenyNonAllowlisted {
+			warnings = append(warnings, fmt.Sprintf("filterlist configured with %s and deny_non_allowlisted; %[1]s has no effect, because only allowlisted names are forwarded", check.directive))
+		}
 	}
 
 	return warnings
@@ -247,6 +252,12 @@ func parseDirective(c *caddy.Controller, cfg *Config) error {
 			return err
 		}
 		cfg.CheckCNAME = enabled
+	case "check_ip":
+		enabled, err := parseBool(c, "check_ip")
+		if err != nil {
+			return err
+		}
+		cfg.CheckIP = enabled
 	case "matcher_mode":
 		value, err := nextArgValue(c)
 		if err != nil {

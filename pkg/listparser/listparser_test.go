@@ -266,9 +266,13 @@ func TestParseLineReportsSkipReason(t *testing.T) {
 		line string
 		want skipReason
 	}{
-		{`/^139\.45\.197\.2(4[0-9]|5[0-4]):/`, skipRegexNoName},
-		{`/^https:\/\/anon1.gt\d{6}.com/`, skipRegexNoName},
-		{`@@/\.(gif|png)#(\/ad-)/`, skipRegexNoName},
+		{`/^139\.45\.197\.2(4[0-9]|5[0-4]):/`, skipRegexNoTarget},
+		{"||192.0.2.1:443^", skipPath},
+		{"||2001:db8:*", skipPath},
+		{"||[2001:db8::1]:443^", skipPath},
+		{"||fe80::1%eth0^", skipPath},
+		{`/^https:\/\/anon1.gt\d{6}.com/`, skipRegexNoTarget},
+		{`@@/\.(gif|png)#(\/ad-)/`, skipRegexNoTarget},
 		{`/^(?!www\.)ads/`, skipRegex},
 		{`/(a|b).{20}c/`, skipRegex},
 		{`//`, skipRegex},
@@ -294,6 +298,28 @@ func TestParseLineReportsSkipReason(t *testing.T) {
 				t.Errorf("ParseLine(%q) reason = %q, want %q", tt.line, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestParseLineIPv6Address verifies that users can write rules for IPv6 addresses
+// in any common notation.
+//
+// This test covers the pattern normalization of the listparser package.
+//
+// It asserts the canonical text of the address, by which the matcher finds it.
+func TestParseLineIPv6Address(t *testing.T) {
+	tests := []struct{ line, pattern string }{
+		{"||2001:db8::1^", "2001:db8::1"},
+		{"2001:DB8:0:0::0001", "2001:db8::1"},
+		{"||[2001:db8::1]^", "2001:db8::1"},
+		{"@@||2001:db8::^", "2001:db8::"},
+		{"||::ffff:192.0.2.1^", "192.0.2.1"},
+	}
+	for _, tt := range tests {
+		rule, err := ParseLine(tt.line)
+		if err != nil || rule.Pattern != tt.pattern || rule.Regex {
+			t.Errorf("ParseLine(%q) = %+v, %v; want pattern %q", tt.line, rule, err, tt.pattern)
+		}
 	}
 }
 

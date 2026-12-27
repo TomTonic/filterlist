@@ -27,6 +27,11 @@
 // combination of open and anchored ends. They are read from left to right and
 // have no label boundaries.
 //
+// Rules for IP addresses are kept in structures of their own for
+// [Matcher.MatchAddr]: a hash table for single addresses, which also holds the
+// addresses of regular expressions that match only a few, and DFAs for all other
+// expressions that can match an address.
+//
 // The other DFA patterns are compiled in reversed form and matched against the input
 // walked from right to left. The reversal naturally anchors the pattern at the
 // domain suffix, and the [automaton.DFA.MatchDomain] method records a hit
@@ -50,6 +55,7 @@ package matcher
 
 import (
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -125,8 +131,10 @@ type Matcher struct {
 	literals     *suffixmap.SuffixMap // nil in pure DFA mode
 	dfas         []groupDFA
 	literalCount int
-	anchors      map[uint32]startAnchor // start-anchored rules by rule ID
-	precedence   []precedence           // by rule ID; nil without exceptions
+	addrs        map[netip.Addr][]uint32 // rules for single IP addresses
+	addrDFAs     [2][]groupDFA           // for IPv4 and IPv6 addresses in text form
+	anchors      map[uint32]startAnchor  // start-anchored rules by rule ID
+	precedence   []precedence            // by rule ID; nil without exceptions
 }
 
 // precedence holds what decides between a blocking rule and an exception.
@@ -194,6 +202,15 @@ type groupDFA struct {
 	accept acceptance
 }
 
+// inputKind tells what the patterns of a group are compared with.
+type inputKind uint8
+
+const (
+	forNames inputKind = iota
+	forIPv4
+	forIPv6
+)
+
 // acceptance selects how a DFA is queried.
 type acceptance uint8
 
@@ -226,6 +243,7 @@ func (g groupDFA) match(input string) (matched bool, ruleIDs []uint32) {
 // patternGroup collects patterns that share the same open ends and can
 // therefore be compiled into one DFA without multiplying each other's states.
 type patternGroup struct {
+	input    inputKind
 	accept   acceptance
 	patterns []automaton.Pattern
 }
@@ -268,6 +286,7 @@ func CompileRules(rules []listparser.Rule, opts CompileOptions) (*Matcher, error
 	var dfaPatterns, regexes []automaton.Pattern
 	wildcardCount := 0
 	anchors := make(map[uint32]startAnchor)
+	addrs := make(map[netip.Addr][]uint32)
 
 	for i, r := range rules {
 		if r.Regex {
@@ -283,25 +302,39 @@ func CompileRules(rules []listparser.Rule, opts CompileOptions) (*Matcher, error
 			wildcardCount++
 		} else {
 			literalEntries[pattern] = append(literalEntries[pattern], uint32(i))
+			if addr, err := netip.ParseAddr(pattern); err == nil {
+				addrs[addr] = append(addrs[addr], uint32(i))
+			}
 		}
 		if isWildcard || mode == ModeDFA {
 			dfaPatterns = append(dfaPatterns, automaton.Pattern{Expr: pattern, RuleID: uint32(i)})
 		}
 	}
 
-	logf("matcher: %d rules → %d literal, %d wildcard, %d regular expressions, mode=%s",
-		len(rules), len(literalEntries), wildcardCount, len(regexes), mode)
-
-	regexGroups, err := groupRegexes(regexes)
+	regexGroups, err := groupRegexes(regexes, addrs)
 	if err != nil {
 		return nil, err
 	}
-	dfas, err := compileGroups(append(groupPatterns(dfaPatterns), regexGroups...), opts)
+	logf("matcher: %d rules → %d literal, %d wildcard, %d regular expressions, %d IP addresses, mode=%s",
+		len(rules), len(literalEntries), wildcardCount, len(regexes), len(addrs), mode)
+
+	groups := append(groupPatterns(dfaPatterns), regexGroups...)
+	dfas, err := compileGroups(groups, opts)
 	if err != nil {
 		return nil, err
 	}
 
-	m := &Matcher{dfas: dfas, literalCount: len(literalEntries), anchors: anchors}
+	m := &Matcher{literalCount: len(literalEntries), addrs: addrs, anchors: anchors}
+	for i, g := range groups {
+		switch g.input {
+		case forNames:
+			m.dfas = append(m.dfas, dfas[i])
+		case forIPv4:
+			m.addrDFAs[0] = append(m.addrDFAs[0], dfas[i])
+		case forIPv6:
+			m.addrDFAs[1] = append(m.addrDFAs[1], dfas[i])
+		}
+	}
 	if mode != ModeDFA {
 		m.literals = suffixmap.New(literalEntries)
 	}
@@ -344,27 +377,44 @@ func groupPatterns(patterns []automaton.Pattern) []patternGroup {
 	return groups
 }
 
-// groupRegexes sorts regular expressions by their open ends. In a common DFA,
-// expressions of different shapes would multiply each other's states.
-func groupRegexes(regexes []automaton.Pattern) ([]patternGroup, error) {
-	byShape := make(map[regexnfa.Shape][]automaton.Pattern)
+// groupRegexes sorts regular expressions by what they apply to and by their open
+// ends. In a common DFA, expressions of different kinds would multiply each other's
+// states. Expressions that match only a few addresses are added to addrs instead.
+func groupRegexes(regexes []automaton.Pattern, addrs map[netip.Addr][]uint32) ([]patternGroup, error) {
+	type kind struct {
+		input inputKind
+		shape regexnfa.Shape
+	}
+	byKind := make(map[kind][]automaton.Pattern)
 	for _, p := range regexes {
 		nfa, err := regexnfa.Parse(p.Expr)
 		if err != nil {
 			return nil, fmt.Errorf("matcher: rule %d: %w", p.RuleID, err)
 		}
-		byShape[nfa.Shape] = append(byShape[nfa.Shape], p)
+		targets := nfa.Targets()
+		for _, addr := range targets.Addresses {
+			addrs[addr] = append(addrs[addr], p.RuleID)
+		}
+		for input, applies := range map[inputKind]bool{forNames: targets.Names, forIPv4: targets.IPv4, forIPv6: targets.IPv6} {
+			if applies {
+				k := kind{input, nfa.Shape}
+				byKind[k] = append(byKind[k], p)
+			}
+		}
 	}
 	var groups []patternGroup
-	for _, shape := range []regexnfa.Shape{{}, {OpenStart: true}, {OpenEnd: true}, {OpenStart: true, OpenEnd: true}} {
-		if len(byShape[shape]) == 0 {
-			continue
+	for _, input := range []inputKind{forNames, forIPv4, forIPv6} {
+		for _, shape := range []regexnfa.Shape{{}, {OpenStart: true}, {OpenEnd: true}, {OpenStart: true, OpenEnd: true}} {
+			patterns := byKind[kind{input, shape}]
+			if len(patterns) == 0 {
+				continue
+			}
+			accept := atNameEnd
+			if shape.OpenEnd {
+				accept = atAnyEnd
+			}
+			groups = append(groups, patternGroup{input: input, accept: accept, patterns: patterns})
 		}
-		accept := atNameEnd
-		if shape.OpenEnd {
-			accept = atAnyEnd
-		}
-		groups = append(groups, patternGroup{accept: accept, patterns: byShape[shape]})
 	}
 	return groups, nil
 }
@@ -440,15 +490,60 @@ func (m *Matcher) MatchTarget(target, alias string) (matched bool, ruleIDs []uin
 	if !matched || m.precedence == nil {
 		return matched, ruleIDs
 	}
-	ruleIDs = slices.Clone(ruleIDs) // may be shared
-	_, aliasIDs := m.lookup(alias)
-	for _, id := range aliasIDs {
+	ruleIDs = m.applyExceptions(m.withExceptionsFor(ruleIDs, alias))
+	return len(ruleIDs) > 0, ruleIDs
+}
+
+// MatchAddr checks an IP address from the answer to a query against the rules for
+// IP addresses.
+//
+// The addr parameter is the address; an IPv4 address mapped to IPv6 is treated as
+// IPv4. The names parameters are the names that lead to it, without trailing dot,
+// usually the queried name and the owner of the address record. Their exceptions
+// apply as in [Matcher.MatchTarget]. MatchAddr returns whether a rule blocks the
+// address, along with the IDs of these rules. Callers must not modify the slice.
+//
+// Rules for IP addresses are single addresses ("||192.0.2.1^") and the regular
+// expressions that [regexnfa.NFA.Targets] assigns to addresses. Names and
+// wildcards never match an address.
+func (m *Matcher) MatchAddr(addr netip.Addr, names ...string) (matched bool, ruleIDs []uint32) {
+	if m == nil {
+		return false, nil
+	}
+	addr = addr.Unmap()
+	ruleIDs = m.addrs[addr]
+	dfas := m.addrDFAs[0]
+	if addr.Is6() {
+		dfas = m.addrDFAs[1]
+	}
+	if len(dfas) > 0 {
+		text := addr.String()
+		for _, g := range dfas {
+			if hit, ids := g.match(text); hit {
+				ruleIDs = slices.Concat(ruleIDs, ids)
+			}
+		}
+	}
+	if len(ruleIDs) > 0 && m.precedence != nil {
+		for _, name := range names {
+			ruleIDs = m.withExceptionsFor(ruleIDs, name)
+		}
+		ruleIDs = m.applyExceptions(ruleIDs)
+	}
+	return len(ruleIDs) > 0, ruleIDs
+}
+
+// withExceptionsFor returns ruleIDs together with the exceptions that match name.
+// It copies ruleIDs before a change, because they may be shared.
+func (m *Matcher) withExceptionsFor(ruleIDs []uint32, name string) []uint32 {
+	_, nameIDs := m.lookup(name)
+	ruleIDs = slices.Clip(ruleIDs)
+	for _, id := range nameIDs {
 		if m.precedence[id].exception {
 			ruleIDs = append(ruleIDs, id)
 		}
 	}
-	ruleIDs = m.applyExceptions(ruleIDs)
-	return len(ruleIDs) > 0, ruleIDs
+	return ruleIDs
 }
 
 // lookup returns all rules that match input, including exceptions.
@@ -518,7 +613,7 @@ func (m *Matcher) StateCount() int {
 		return 0
 	}
 	total := 0
-	for _, g := range m.dfas {
+	for _, g := range slices.Concat(m.dfas, m.addrDFAs[0], m.addrDFAs[1]) {
 		total += g.dfa.StateCount()
 	}
 	return total

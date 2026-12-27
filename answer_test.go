@@ -230,3 +230,99 @@ func TestServeDNSCNAMECheckExcludesUpstreamTime(t *testing.T) {
 		t.Errorf("recorded %d samples with %v s in total, want one well below the 0.2 s of the upstream", count, sum)
 	}
 }
+
+// recordHandler answers every query with fixed records.
+type recordHandler struct {
+	records []string
+	sent    *dns.Msg
+}
+
+func (h *recordHandler) Name() string { return "records" }
+
+func (h *recordHandler) ServeDNS(_ context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+	m := new(dns.Msg)
+	m.SetReply(r)
+	for _, record := range h.records {
+		rr, err := dns.NewRR(record)
+		if err != nil {
+			return dns.RcodeServerFailure, err
+		}
+		m.Answer = append(m.Answer, rr)
+	}
+	h.sent = m
+	return dns.RcodeSuccess, w.WriteMsg(m)
+}
+
+// TestServeDNSChecksIPAddresses verifies that users are protected from servers on
+// the denylist under any name, while addresses and names that they or the list
+// authors allow stay reachable.
+//
+// This test covers the check of upstream answers in the plugin handler.
+//
+// It sends a query for shop.example and asserts whether the client gets the
+// original answer or NXDOMAIN, together with the recorded query result.
+func TestServeDNSChecksIPAddresses(t *testing.T) {
+	const (
+		a     = "shop.example. 300 IN A 192.0.2.1"
+		other = "shop.example. 300 IN A 198.51.100.1"
+		aaaa  = "shop.example. 300 IN AAAA 2001:db8::1"
+		alias = "shop.example. 300 IN CNAME cdn.example."
+		cdn   = "cdn.example. 300 IN A 192.0.2.1"
+	)
+	denyA := [][]string{{"||192.0.2.1^"}}
+	tests := []struct {
+		name    string
+		config  Config
+		records []string
+		deny    [][]string
+		allow   []string
+		want    string
+	}{
+		{name: "blocks denied IPv4 address", config: Config{CheckIP: true}, records: []string{a}, deny: denyA, want: metrics.ResultBlockedIP},
+		{name: "blocks if one of several addresses is denied", config: Config{CheckIP: true}, records: []string{other, a}, deny: denyA, want: metrics.ResultBlockedIP},
+		{name: "blocks denied IPv6 address", config: Config{CheckIP: true}, records: []string{aaaa}, deny: [][]string{{"||2001:db8::1^"}}, want: metrics.ResultBlockedIP},
+		{name: "blocks address matched by regular expression", config: Config{CheckIP: true}, records: []string{a}, deny: [][]string{{`/^192\.0\.2\.\d$/`}}, want: metrics.ResultBlockedIP},
+		{name: "blocks IPv4 hint", config: Config{CheckIP: true}, records: []string{`shop.example. 300 IN HTTPS 1 . alpn="h2" ipv4hint="192.0.2.1"`}, deny: denyA, want: metrics.ResultBlockedIP},
+		{name: "blocks IPv6 hint", config: Config{CheckIP: true}, records: []string{`shop.example. 300 IN SVCB 1 . ipv6hint="2001:db8::2,2001:db8::1"`}, deny: [][]string{{"||2001:db8::1^"}}, want: metrics.ResultBlockedIP},
+		{name: "forwards other address", config: Config{CheckIP: true}, records: []string{other, aaaa}, deny: denyA, want: metrics.ResultForwarded},
+		{name: "forwards other record types", config: Config{CheckIP: true}, records: []string{`shop.example. 300 IN TXT "192.0.2.1"`}, deny: denyA, want: metrics.ResultForwarded},
+		{name: "forwards denied address when switched off", config: Config{CheckCNAME: true}, records: []string{a}, deny: denyA, want: metrics.ResultForwarded},
+		{name: "forwards alias when only addresses are checked", config: Config{CheckIP: true}, records: []string{alias}, deny: [][]string{{"||cdn.example^"}}, want: metrics.ResultForwarded},
+		{name: "reports alias first when both are checked", config: Config{CheckIP: true, CheckCNAME: true}, records: []string{alias, cdn}, deny: [][]string{{"||cdn.example^", "||192.0.2.1^"}}, want: metrics.ResultBlockedCNAME},
+		{name: "blocks address behind an alias", config: Config{CheckIP: true, CheckCNAME: true}, records: []string{alias, cdn}, deny: denyA, want: metrics.ResultBlockedIP},
+		{name: "forwards allowlisted address", config: Config{CheckIP: true}, records: []string{a}, deny: denyA, allow: []string{"192.0.2.1"}, want: metrics.ResultForwarded},
+		{name: "forwards address of allowlisted alias target", config: Config{CheckIP: true}, records: []string{alias, cdn}, deny: denyA, allow: []string{"cdn.example"}, want: metrics.ResultForwarded},
+		{name: "forwards allowlisted query name", config: Config{CheckIP: true}, records: []string{a}, deny: denyA, allow: []string{"shop.example"}, want: metrics.ResultAllowlisted},
+		{name: "forwards name excepted by the same list", config: Config{CheckIP: true}, records: []string{a}, deny: [][]string{{"||192.0.2.1^", "@@||shop.example^"}}, want: metrics.ResultForwarded},
+		{name: "forwards alias target excepted by the same list", config: Config{CheckIP: true}, records: []string{alias, cdn}, deny: [][]string{{"||192.0.2.1^", "@@||cdn.example^"}}, want: metrics.ResultForwarded},
+		{name: "blocks name excepted by another list", config: Config{CheckIP: true}, records: []string{a}, deny: [][]string{{"||192.0.2.1^"}, {"||x.example^", "@@||shop.example^"}}, want: metrics.ResultBlockedIP},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			next := &recordHandler{records: tt.records}
+			reg := metrics.NewRegistryWith(prometheus.NewRegistry())
+			tt.config.LogQueries = true
+			rf := &Plugin{Next: next, metrics: reg, Config: tt.config}
+			rf.SetDenylist(compileLists(t, tt.deny...))
+			if tt.allow != nil {
+				rf.SetAllowlist(buildMatcher(t, tt.allow))
+			}
+
+			w := newMockWriter()
+			code, err := rf.ServeDNS(context.Background(), w, makeQuery("shop.example", dns.TypeA))
+			if err != nil {
+				t.Fatalf("ServeDNS error: %v", err)
+			}
+			blocked := tt.want == metrics.ResultBlockedIP || tt.want == metrics.ResultBlockedCNAME
+			if blocked && (code != dns.RcodeNameError || w.msg.Rcode != dns.RcodeNameError || len(w.msg.Answer) != 0) {
+				t.Errorf("got rcode %d and answer %v, want NXDOMAIN without answer", code, w.msg)
+			}
+			if !blocked && (code != dns.RcodeSuccess || w.msg != next.sent) {
+				t.Errorf("got rcode %d and %v, want the upstream answer", code, w.msg)
+			}
+			if got := getCounterValue(t, reg.Queries.WithLabelValues(tt.want)); got != 1 {
+				t.Errorf("queries{result=%s} = %v, want 1", tt.want, got)
+			}
+		})
+	}
+}

@@ -65,6 +65,9 @@ type ActionConfig struct {
 // CheckCNAME also blocks names whose answer contains a CNAME record that points
 // to a name on the denylist. It is false by default.
 //
+// CheckIP also blocks names whose answer contains an IP address on the denylist. It
+// is false by default.
+//
 // MatcherMode selects how compiled rules are represented at runtime.
 // "hybrid" (the default) keeps literal domains in a suffix map and compiles
 // only wildcard patterns into a DFA. "dfa" compiles all rules into one DFA,
@@ -85,6 +88,7 @@ type Config struct {
 	DisableRFCChecks   bool
 	StrictRFCNames     bool
 	CheckCNAME         bool
+	CheckIP            bool
 	MatcherMode        matcher.Mode
 }
 
@@ -197,8 +201,9 @@ func (rf *Plugin) GetDenylist() *matcher.Matcher {
 // returns dns.RcodeSuccess after sending REFUSED, because CoreDNS would otherwise
 // answer a second time. Whitelist
 // matches are forwarded, blacklist matches are blocked according to Action, and
-// unmatched queries are delegated to the next plugin. With Config.CheckCNAME, the
-// answer of the next plugin is blocked if it is an alias of a denied name. Messages with an opcode
+// unmatched queries are delegated to the next plugin. With Config.CheckCNAME
+// or Config.CheckIP, the answer of the next plugin is blocked if it leads to a denied
+// name or IP address. Messages with an opcode
 // other than QUERY (NOTIFY, UPDATE) and messages without a question are never
 // filtered and are passed to the next plugin unchanged.
 func (rf *Plugin) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
@@ -264,10 +269,10 @@ func (rf *Plugin) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 		}
 	}
 
-	// The query name is fine, but it may be an alias of a denied name. Zone
+	// The query name is fine, but it may lead to a denied name or address. Zone
 	// transfers are not lookups and may span several messages.
-	if rf.Config.CheckCNAME && dl.matcher != nil && qtype != dns.TypeAXFR && qtype != dns.TypeIXFR {
-		return rf.forwardWithCNAMECheck(ctx, w, r, name, dl, start)
+	if (rf.Config.CheckCNAME || rf.Config.CheckIP) && dl.matcher != nil && qtype != dns.TypeAXFR && qtype != dns.TypeIXFR {
+		return rf.forwardWithAnswerCheck(ctx, w, r, name, dl, start)
 	}
 
 	// No match — forward to next plugin
