@@ -3,7 +3,7 @@
 `filterlist` is a CoreDNS plugin that blocks or allows DNS queries based on filter lists. It reads AdGuard, EasyList, Adblock Plus (ABP), and hosts-style lists from local directories and picks up changes without a restart.
 
 - **Large lists**: AdGuard DNS filter, oisd big, and StevenBlack hosts together (515,000 rules) load in about 0.5 s. A lookup takes about 165 ns (both measured on a Ryzen 9 7900).
-- **Hot reload**: Changed lists are recompiled in the background and swapped in atomically.
+- **Hot reload**: Changed lists are recompiled in the background and swapped in atomically – a good match for [websyncd](https://github.com/TomTonic/websyncd), which keeps local copies of online lists up to date.
 - **Allowlist precedence**: A name on the allowlist is never blocked.
 - **Block actions**: NXDOMAIN, REFUSED, or sinkhole addresses.
 - **Name validation**: Queries with names that violate RFC 1035 or IDNA rules are blocked. This can be disabled.
@@ -81,7 +81,7 @@ With `--verbose`, it also prints each skipped or disabled rule with its line num
 
 - All list files directly in `allowlist_dir` and `denylist_dir` are loaded. Subdirectories are ignored.
 - Files need the extension `.txt`, `.list`, `.hosts`, `.conf`, or `.block`, or no extension at all.
-- `filterlist` does not download lists. To update a list, write the new version to a temporary file in the same directory and rename it over the old one. This avoids loading a half-written file. A temporary name such as `.list.tmp` is ignored because of its extension.
+- `filterlist` does not download lists. To update a list, write the new version to a temporary file in the same directory and rename it over the old one. This avoids loading a half-written file. A temporary name such as `.list.tmp` is ignored because of its extension. [websyncd](https://github.com/TomTonic/websyncd) can do the download and the replacement for you.
 - A file with more than 2,000,000 lines or with a line longer than 8192 bytes is rejected as a whole.
 
 The `@@` prefix marks exception rules. Which rules of a file are used depends on the directory:
