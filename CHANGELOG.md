@@ -9,6 +9,50 @@ on the [releases page](https://github.com/TomTonic/filterlist/releases).
 Each entry aggregates everything that changed since the previous entry,
 grouped per the release-notes guidelines in `AGENTS.md`.
 
+## [v0.7.0] - 2026-12-27
+
+This release makes `filterlist` far more compatible with AdGuard. It adds what was still missing for the AdGuard DNS filter, and it corrects rules that it understood differently than AdGuard's own DNS engine:
+
+| | v0.6.0 | v0.7.0 |
+|---|---|---|
+| Regular expressions | skipped | supported |
+| Rules for IP addresses | no effect | supported with `check_ip on` |
+| Aliases (CNAME) of blocked names | not checked | blocked by default |
+| `://example.com^` | also blocked subdomains | as in AdGuard |
+| `\|\|ads*` | `*` was dropped | as in AdGuard |
+| `$third-party`, `$first-party`, `$popup` | blocked the whole site | skipped, as in AdGuard |
+
+The last row matters for browser lists. Of the one million most popular domains, v0.6.0 blocked 718 with EasyList and 1,547 with EasyPrivacy that AdGuard's engine does not block. Now it is 17 with EasyList, all because of `$document` rules, which `filterlist` deliberately applies, and none with EasyPrivacy.
+
+**If you use EasyList or EasyPrivacy, fewer names are blocked after the update.** This is intended: the additional names were blocked by mistake, among them `sentry.io`. See "Rules for browsers" below for how to keep trackers blocked.
+
+### New Features
+- **Aliases of blocked names (#121, #126)**: Some trackers hide behind a name of the visited site, whose CNAME record points to the tracker. `filterlist` now checks the CNAME records in each answer and blocks the query if one of them points to a name on the denylist. This is on by default, as in AdGuard Home; `check_cname off` disables it.
+- **Regular expressions (#124)**: Rules such as `/^ads[0-9]+\./` are now applied instead of skipped. They are compiled into DFAs, so many expressions take about as long as one. Expressions with lookarounds, backreferences, or word boundaries are still skipped.
+- **IP addresses (#125)**: With `check_ip on`, a name is blocked if its answer contains a denied IP address. Rules can be single addresses (`||192.0.2.1^`, `||2001:db8::1^`) or regular expressions. This is off by default, because many sites can share one address.
+
+### Changed Behavior
+- **Rules for browsers are no longer applied to whole names (#127)**: `||sentry.io^$third-party` is meant to block the scripts of `sentry.io` on other sites, not the site itself. A DNS server cannot tell the difference, so `filterlist` made the whole site unreachable. Rules with `$third-party`, `$first-party`, or `$popup` are now skipped, as in AdGuard Home and Pi-hole. This also ends the blocking of real trackers that EasyPrivacy lists only in this form, such as `criteo.com`. To block them, use a list made for DNS, such as the AdGuard DNS filter: its authors have checked which of these rules are safe to apply to whole names.
+- **`://example.com^` excludes subdomains (#126)**: It now matches only `example.com`, as in AdGuard.
+- **Wildcards at the end of a rule (#126)**: `||ads*` now matches `ads1.example.com`. Previously the `*` was dropped after a letter or digit.
+- **Hosts files and domain lists (#126)**: Names after `localhost` or after an invalid name on the same line are no longer lost. Comments at the end of a line, names with a trailing dot, and files with a byte order mark are read correctly.
+- **One long line no longer discards a whole file (#126)**: Only lines above 8192 bytes are skipped.
+- **Names below internationalized domains (#126)**: Names such as `_dmarc.xn--mnchen-3ya.de` no longer fail the RFC check.
+- **One answer per query with `action refuse` (#122)**: Clients received two REFUSED answers for every blocked query.
+- **List updates during startup (#126)**: Files changed while the first compile is running are now noticed. If both lists use the same directory and it was missing for a while, both are loaded again, not only the allowlist.
+- **New metric values and log fields (#121, #125)**: `queries_total` has the new results `blocked_cname` and `blocked_ip`. The query log shows the alias as `cname=` and the address as `ip=`.
+
+### Architectural Changes
+- **Regular expressions have their own DFAs (#124)**: The new package `pkg/regexnfa` parses them. An expression that needs more than 2,000 states is skipped, so that it cannot make the compile of the whole directory fail.
+- **Addresses are stored in a hash table (#125)**: A regular expression that matches at most 2,048 IPv4 addresses is replaced by these addresses and no longer applies to names, even with `check_ip off`.
+- **Go API**: `matcher.Matcher` has the new methods `MatchTarget` and `MatchAddr`, `listparser.Rule` has the new field `Regex` and the method `DisplayPattern`, and `automaton.AlphabetSize` is now 40. With `action refuse`, `ServeDNS` returns `dns.RcodeSuccess` after sending the answer. The zero value of `Config.CheckCNAME` is `false`; only the Corefile enables it by default.
+
+### Source Code Updates
+- Dependencies are unchanged since v0.6.0, so no CVEs were fixed by updates.
+
+### CI Updates
+- No changes since v0.6.0.
+
 ## [v0.6.0] - 2026-12-27
 
 This release changes which names existing lists block. Most changes unblock names that the list authors never meant to block.

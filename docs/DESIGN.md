@@ -15,6 +15,8 @@ By default the matcher uses a hybrid structure and splits rules at compile time:
 - **Wildcard patterns** (those containing `*`) are compiled into up to three
   minimized deterministic finite automata (DFAs) for O(n) matching, where n is
   the query name length.
+- **Regular expressions** have DFAs of their own, and **IP addresses** are stored
+  in a hash table.
 
 This split keeps compilation fast and memory bounded for lists that are
 dominated by literal entries, while retaining full wildcard support through the

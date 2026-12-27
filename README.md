@@ -4,6 +4,7 @@
 
 - **Large lists**: AdGuard DNS filter, oisd big, and StevenBlack hosts together (515,000 rules) load in about 0.5 s. A lookup takes about 165 ns (both measured on a Ryzen 9 7900).
 - **Hot reload**: Changed lists are recompiled in the background and swapped in atomically – a good match for [websyncd](https://github.com/TomTonic/websyncd), which keeps local copies of online lists up to date.
+- **Hidden trackers**: Names that are only an alias (CNAME) of a blocked name are blocked as well. Optionally, the IP addresses in the answer are also checked.
 - **Allowlist precedence**: A name on the allowlist is never blocked.
 - **Block actions**: NXDOMAIN, REFUSED, or sinkhole addresses.
 - **Name validation**: Queries with names that violate RFC 1035 or IDNA rules are blocked. This can be disabled.
@@ -98,7 +99,7 @@ Each list speaks only for itself: an `@@` rule in a denylist file cancels blocki
 
 ## Rule Syntax
 
-`filterlist` supports the rules that can be decided from the DNS name alone.
+`filterlist` supports the rules that can be decided from a domain name or an IP address.
 
 | Rule | Matches | Does not match |
 |---|---|---|
@@ -120,7 +121,8 @@ Each list speaks only for itself: an `@@` rule in a denylist file cancels blocki
 - `||example.com` without `^` is treated like `||example.com^`. It does not match `example.com.au`, which AdGuard would block as well.
 - In hosts files and plain domain lists, `#` starts a comment, also at the end of a line.
 - `$important` gives a rule precedence within its denylist file, see [Filter Lists](#filter-lists).
-- These modifiers are accepted but have no effect: `$document`, `$all`, and `$match-case`. Rules with other modifiers are [skipped](#skipped-rules).
+- `$badfilter` disables another rule, see [below](#disabling-rules-with-badfilter).
+- These modifiers are accepted but have no effect: `$document`, `$all`, and `$match-case`. Rules with any other modifier are [skipped](#skipped-rules).
 
 ### Regular expressions
 
@@ -164,7 +166,7 @@ Other files are not affected. To keep a domain blocked although a list disables 
 
 ### Skipped rules
 
-Rules that need more than the DNS name are skipped, not partially applied:
+Rules that need more than a domain name or an IP address are skipped, not partially applied:
 
 | Kind of rule | Examples |
 |---|---|
@@ -174,7 +176,7 @@ Rules that need more than the DNS name are skipped, not partially applied:
 | Regular expressions that cannot match a domain name or IP address | `/^https:\/\/ads\./`, `/^192\.0\.2\.1:443$/` |
 | Regular expressions with unsupported syntax or too many states | `/^(?!www)ads/`, `/(a\|b).{20}c/` |
 
-Lists for browsers, such as EasyList and EasyPrivacy, contain thousands of `$third-party` rules. These block a site's scripts on other sites, but not the site itself. A DNS server cannot tell the difference: applying `||sentry.io^$third-party` would make `sentry.io` unreachable. Lists made for DNS, such as the [AdGuard DNS filter](https://github.com/AdguardTeam/AdGuardSDNSFilter) or [HaGeZi's lists](https://github.com/hagezi/dns-blocklists), contain the rules that are safe to apply and are therefore the better choice. To apply all of them anyway, convert the list with [HostlistCompiler](https://github.com/AdguardTeam/HostlistCompiler#remove-modifiers).
+Lists for browsers, such as EasyList and EasyPrivacy, contain thousands of `$third-party` rules. These block a site's scripts on other sites, but not the site itself. A DNS server cannot tell the difference: applying `||sentry.io^$third-party` would make `sentry.io` unreachable. Lists made for DNS, such as the [AdGuard DNS filter](https://github.com/AdguardTeam/AdGuardSDNSFilter) or [HaGeZi's lists](https://github.com/hagezi/dns-blocklists), are the better choice, because their authors decide for each of these sites whether to block it as a whole. To apply all of them anyway, convert the list with [HostlistCompiler](https://github.com/AdguardTeam/HostlistCompiler#remove-modifiers).
 
 For each file, one warning counts the skipped rules by reason. To see the single rules, run `filterlist-check validate --verbose` or use the CoreDNS debug log.
 
