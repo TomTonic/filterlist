@@ -651,15 +651,15 @@ func TestParseLineBadfilterRule(t *testing.T) {
 	}
 }
 
-// TestDisableRules verifies that users get a rule removed when a list author
+// TestParseFileAppliesBadfilter verifies that users get a rule removed when a list author
 // disables it with $badfilter, and keep every rule that merely looks similar.
 //
 // This test covers the matching of $badfilter rules to their targets in the
 // listparser package.
 //
-// It parses one ordinary and one $badfilter rule and asserts whether the
-// ordinary rule survives.
-func TestDisableRules(t *testing.T) {
+// It parses a file with one ordinary and one $badfilter rule in both orders, and
+// asserts whether the ordinary rule survives without a warning.
+func TestParseFileAppliesBadfilter(t *testing.T) {
 	tests := []struct {
 		name      string
 		rule      string
@@ -687,48 +687,23 @@ func TestDisableRules(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rule, err := ParseLine(tt.rule)
-			if err != nil {
-				t.Fatalf("ParseLine(%q) unexpected error: %v", tt.rule, err)
-			}
-			_, err = ParseLine(tt.badfilter)
-			target, ok := badfilterTarget(err)
-			if !ok {
-				t.Fatalf("ParseLine(%q) error = %v, want a badfilter rule", tt.badfilter, err)
-			}
-			kept := DisableRules([]Rule{rule}, []Badfilter{{Target: target}}, nil)
-			if got := len(kept) == 0; got != tt.disabled {
-				t.Errorf("%q disables %q = %v, want %v", tt.badfilter, tt.rule, got, tt.disabled)
+			for _, lines := range []string{tt.rule + "\n" + tt.badfilter, tt.badfilter + "\n" + tt.rule} {
+				path := filepath.Join(t.TempDir(), "list.txt")
+				if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+					t.Fatalf("WriteFile error: %v", err)
+				}
+				// $badfilter rules are applied, so they must not count as skipped.
+				kept, err := ParseFile(path, &testLogger{warnFunc: func(format string, args ...interface{}) {
+					t.Errorf("unexpected warning: "+format, args...)
+				}})
+				if err != nil {
+					t.Fatalf("ParseFile error: %v", err)
+				}
+				if got := len(kept) == 0; got != tt.disabled {
+					t.Errorf("%q disables %q = %v, want %v", tt.badfilter, tt.rule, got, tt.disabled)
+				}
 			}
 		})
-	}
-}
-
-// TestParseFileResultBadfilters verifies that operators do not see $badfilter
-// rules reported as unsupported, because they are applied.
-//
-// This test covers the file parser of the listparser package.
-//
-// It asserts that ParseFileResult returns the $badfilter rule with its source
-// next to the ordinary rule and logs no warning.
-func TestParseFileResultBadfilters(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "list.txt")
-	if err := os.WriteFile(path, []byte("||example.com^\n! comment\n||example.com^$badfilter\n"), 0o600); err != nil {
-		t.Fatalf("WriteFile error: %v", err)
-	}
-	logger := &testLogger{warnFunc: func(format string, args ...interface{}) {
-		t.Errorf("unexpected warning: "+format, args...)
-	}}
-	result, err := ParseFileResult(path, logger)
-	if err != nil {
-		t.Fatalf("ParseFileResult error: %v", err)
-	}
-	if len(result.Rules) != 1 {
-		t.Errorf("got rules %+v, want one", result.Rules)
-	}
-	want := Badfilter{Target: "||example.com^", Source: path + ":3"}
-	if len(result.Badfilters) != 1 || result.Badfilters[0] != want {
-		t.Errorf("got badfilters %+v, want %+v", result.Badfilters, want)
 	}
 }
 

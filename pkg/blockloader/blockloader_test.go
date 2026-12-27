@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -111,57 +110,35 @@ func TestLoadDirectoryResultReportsFailedFiles(t *testing.T) {
 	}
 }
 
-// TestLoadDirectoryResultAppliesBadfilter verifies that users can reach a domain
-// after a list author, or a file of their own, disabled the rule that blocks it.
+// TestLoadDirectoryKeepsListsIndependent verifies that a list cannot unblock what
+// another list blocks, so that adding a list never weakens the others.
 //
 // This test covers how the blockloader package combines the files of a directory.
 //
-// It asserts that a $badfilter rule disables every identical rule of the
-// directory for both file orders and within one file, leaves other rules
-// alone, and has no effect if its file is rejected.
-func TestLoadDirectoryResultAppliesBadfilter(t *testing.T) {
-	const rules = "||example.com^\n||ads.example.com^\n@@||example.com^\n"
-	const badfilter = "||example.com^$badfilter\n"
-	remaining := []string{"||ads.example.com^", "@@||example.com^"}
-	tests := []struct {
-		name  string
-		files map[string]string
-		want  []string
-	}{
-		{"disables rule of a later file", map[string]string{"a.txt": badfilter, "b.txt": rules}, remaining},
-		{"disables rule of an earlier file", map[string]string{"a.txt": rules, "b.txt": badfilter}, remaining},
-		{"disables rule of the same file", map[string]string{"a.txt": rules + badfilter}, remaining},
-		{"disables duplicates", map[string]string{"a.txt": rules, "b.txt": badfilter, "c.txt": "||example.com^\n"}, remaining},
-		{"ignores rejected file", map[string]string{
-			"a.txt": rules,
-			"b.txt": badfilter + strings.Repeat("a", 10_000),
-		}, []string{"||example.com^", "||ads.example.com^", "@@||example.com^"}},
+// It asserts that a $badfilter rule disables the identical rule of its own file
+// only, and that each rule carries the path of its file.
+func TestLoadDirectoryKeepsListsIndependent(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"a.txt": "||example.com^\n",
+		"b.txt": "||example.com^\n||example.com^$badfilter\n||ads.example.com^\n",
+		"c.txt": "||example.com^\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatalf("WriteFile error: %v", err)
+		}
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			total := 0
-			for name, content := range tt.files {
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-					t.Fatalf("WriteFile error: %v", err)
-				}
-				total += strings.Count(content, "^\n")
-			}
-			result, err := LoadDirectoryResult(dir, &testLogger{})
-			if err != nil {
-				t.Fatalf("LoadDirectoryResult error: %v", err)
-			}
-			var got []string
-			for _, r := range result.Rules {
-				got = append(got, r.Identity)
-			}
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("got rules %q, want %q", got, tt.want)
-			}
-			if want := total - len(tt.want); result.DisabledRules != want {
-				t.Errorf("DisabledRules = %d, want %d", result.DisabledRules, want)
-			}
-		})
+	rules, err := LoadDirectory(dir, &testLogger{})
+	if err != nil {
+		t.Fatalf("LoadDirectory error: %v", err)
+	}
+	var got []string
+	for _, r := range rules {
+		got = append(got, filepath.Base(r.List)+" "+r.Pattern)
+	}
+	want := []string{"a.txt example.com", "b.txt ads.example.com", "c.txt example.com"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got rules %q, want %q", got, want)
 	}
 }
 

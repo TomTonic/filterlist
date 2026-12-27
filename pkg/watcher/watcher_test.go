@@ -526,19 +526,24 @@ func TestOnCompileCallback(t *testing.T) {
 	mu.Unlock()
 }
 
-// TestBlacklistExcludesExceptionRules verifies that operators get correct
-// AdGuard-compatible blocking when downloaded filter lists contain @@ exception
-// rules mixed with blocking rules.
+// TestDenylistAppliesExceptionsPerFile verifies that operators can use downloaded
+// lists as their authors intended: exceptions unblock names of the same list, but
+// not what another list blocks.
 //
-// This test covers the watcher rule filtering for blacklist directories.
+// This test covers the path from the denylist directory to the published snapshot
+// in the watcher package.
 //
-// It writes a blacklist file with both @@ (exception) and || (blocking) rules
-// and asserts that only the blocking rule is compiled into the DFA.
-func TestDenylistExcludesExceptionRules(t *testing.T) {
+// It writes two list files, of which one contains exceptions for names that both
+// or only itself block, and asserts the lookups in the initial snapshot.
+func TestDenylistAppliesExceptionsPerFile(t *testing.T) {
 	blDir := t.TempDir()
-	content := "||ads.example.com^\n@@||safe.example.com^\n"
-	if err := os.WriteFile(filepath.Join(blDir, "mixed.txt"), []byte(content), 0o600); err != nil {
-		t.Fatalf("WriteFile error: %v", err)
+	for name, content := range map[string]string{
+		"a.txt": "||example.com^\n@@||safe.example.com^\n@@||both.example.com^\n",
+		"b.txt": "||both.example.com^\n",
+	} {
+		if err := os.WriteFile(filepath.Join(blDir, name), []byte(content), 0o600); err != nil {
+			t.Fatalf("WriteFile error: %v", err)
+		}
 	}
 
 	var lastBL Snapshot
@@ -546,9 +551,7 @@ func TestDenylistExcludesExceptionRules(t *testing.T) {
 		DenylistDir: blDir,
 		Debounce:    50 * time.Millisecond,
 		Logger:      &testLogger{},
-		OnUpdate: func(_ Snapshot, bl Snapshot) {
-			lastBL = bl
-		},
+		OnUpdate:    func(_ Snapshot, bl Snapshot) { lastBL = bl },
 	})
 	if err != nil {
 		t.Fatalf("Start error: %v", err)
@@ -556,18 +559,48 @@ func TestDenylistExcludesExceptionRules(t *testing.T) {
 	t.Cleanup(func() { _ = stop() })
 
 	if lastBL.Matcher == nil {
-		t.Fatal("expected denylist DFA")
+		t.Fatal("expected denylist matcher")
 	}
-	if lastBL.RuleCount != 1 {
-		t.Errorf("RuleCount = %d, want 1 (only non-@@ rule)", lastBL.RuleCount)
+	for name, want := range map[string]bool{
+		"ads.example.com":  true,
+		"safe.example.com": false,
+		"both.example.com": true,
+	} {
+		matched, ids := lastBL.Matcher.Match(name)
+		if matched != want {
+			t.Errorf("%s blocked = %v, want %v", name, matched, want)
+		}
+		if want && lastBL.Sources[ids[0]] == "" {
+			t.Errorf("%s: matching rule has no source", name)
+		}
 	}
-	matched, _ := lastBL.Matcher.Match("ads.example.com")
-	if !matched {
-		t.Error("expected denylist to match ads.example.com")
+}
+
+// TestDenylistWithOnlyExceptionsIsEmpty verifies that operators see an empty
+// denylist reported as such, even if its files contain exceptions.
+//
+// This test covers the rule selection for denylist directories in the watcher
+// package.
+//
+// It asserts that no matcher is published for a file with only an exception.
+func TestDenylistWithOnlyExceptionsIsEmpty(t *testing.T) {
+	blDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(blDir, "a.txt"), []byte("@@||example.com^\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile error: %v", err)
 	}
-	matched, _ = lastBL.Matcher.Match("safe.example.com")
-	if matched {
-		t.Error("expected denylist NOT to match safe.example.com (@@-filtered)")
+	var lastBL Snapshot
+	stop, err := Start(&Config{
+		DenylistDir: blDir,
+		Debounce:    50 * time.Millisecond,
+		Logger:      &testLogger{},
+		OnUpdate:    func(_ Snapshot, bl Snapshot) { lastBL = bl },
+	})
+	if err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	t.Cleanup(func() { _ = stop() })
+	if lastBL.Matcher != nil || lastBL.RuleCount != 0 {
+		t.Errorf("got matcher %v with %d rules, want none", lastBL.Matcher, lastBL.RuleCount)
 	}
 }
 

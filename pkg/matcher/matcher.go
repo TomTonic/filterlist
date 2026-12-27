@@ -33,7 +33,9 @@
 //
 // Start-anchored rules ("|example.com^") are stored like all others. Only when
 // one of them matches, Match checks whether it did so from the beginning of the
-// name. Names that no rule matches therefore cost nothing extra.
+// name. Exceptions (see CompileOptions.Exceptions) work alike: they are stored
+// with the blocking rules and weighed against them only after a match. Names that
+// no rule matches therefore cost nothing extra.
 //
 // Example usage:
 //
@@ -99,12 +101,15 @@ func ParseMode(value string) (Mode, error) {
 // Minimize can be set to false to skip Hopcroft minimization (defaults to true).
 // Mode selects the runtime representation for compiled rules. The zero value
 // defaults to ModeHybrid.
+// Exceptions makes rules with IsAllow exceptions to the other rules of the same
+// List instead of rules that match themselves. Use it for denylists.
 // Logger receives progress messages; nil silences output.
 type CompileOptions struct {
 	MaxStates      int
 	CompileTimeout time.Duration
 	Minimize       *bool
 	Mode           Mode
+	Exceptions     bool
 	Logger         Logger
 }
 
@@ -116,6 +121,40 @@ type Matcher struct {
 	dfas         []groupDFA
 	literalCount int
 	anchors      map[uint32]startAnchor // start-anchored rules by rule ID
+	precedence   []precedence           // by rule ID; nil without exceptions
+}
+
+// precedence holds what decides between a blocking rule and an exception.
+type precedence struct {
+	list      uint32 // exceptions apply only to rules of the same list
+	exception bool
+	important bool
+}
+
+// overrules reports whether p is an exception that cancels the blocking rule r.
+func (p precedence) overrules(r precedence) bool {
+	return p.exception && p.list == r.list && (p.important || !r.important)
+}
+
+// newPrecedence collects the precedence of all rules, or returns nil if there
+// are no exceptions, so that Match can skip the comparison.
+func newPrecedence(rules []listparser.Rule) []precedence {
+	if !slices.ContainsFunc(rules, func(r listparser.Rule) bool { return r.IsAllow }) {
+		return nil
+	}
+	lists := make(map[string]uint32)
+	var nextList uint32
+	result := make([]precedence, len(rules))
+	for i, r := range rules {
+		list, ok := lists[r.List]
+		if !ok {
+			list = nextList
+			lists[r.List] = list
+			nextList++
+		}
+		result[i] = precedence{list: list, exception: r.IsAllow, important: r.Important}
+	}
+	return result
 }
 
 // startAnchor is the condition that a start-anchored rule adds to a match of its
@@ -178,7 +217,9 @@ type patternGroup struct {
 // In pure DFA mode, every rule is compiled through the automaton. MaxStates and
 // CompileTimeout apply to all DFAs together.
 // Rule indices are used as rule IDs for match attribution. Rules with
-// StartAnchored set match only from the beginning of a name.
+// StartAnchored set match only from the beginning of a name. With opts.Exceptions,
+// a rule with IsAllow cancels the matches of the other rules of its List, unless
+// only the other rule is Important.
 //
 // All DFA patterns are stored in reversed form so that
 // [automaton.DFA.MatchDomain] can walk the input backwards and check
@@ -228,6 +269,9 @@ func CompileRules(rules []listparser.Rule, opts CompileOptions) (*Matcher, error
 	m := &Matcher{dfas: dfas, literalCount: len(literalEntries), anchors: anchors}
 	if mode != ModeDFA {
 		m.literals = suffixmap.New(literalEntries)
+	}
+	if opts.Exceptions {
+		m.precedence = newPrecedence(rules)
 	}
 	return m, nil
 }
@@ -301,7 +345,8 @@ func compileGroups(groups []patternGroup, opts CompileOptions) ([]groupDFA, erro
 // The input parameter should be a domain name without trailing dot.
 // Returns true if any stored pattern matches, along with all matching rule IDs.
 // The suffix map is checked first; if several structures match, all rule IDs
-// are combined. Callers must not modify the returned slice.
+// are combined. Callers must not modify the returned slice. Exceptions and the
+// rules that they cancel are not part of the result.
 //
 // In pure DFA mode (no suffix map) the [byteIndex] table inside the automaton
 // handles case-insensitivity, so strings.ToLower is skipped. A match in a
@@ -339,7 +384,26 @@ func (m *Matcher) Match(input string) (matched bool, ruleIDs []uint32) {
 		ruleIDs = m.dropUnanchored(input, ruleIDs)
 		matched = len(ruleIDs) > 0
 	}
+	if matched && m.precedence != nil {
+		ruleIDs = m.applyExceptions(ruleIDs)
+		matched = len(ruleIDs) > 0
+	}
 	return matched, ruleIDs
+}
+
+// applyExceptions reduces the matching rules to the blocking rules that no
+// matching exception cancels. It copies ruleIDs before a change, because they may
+// be shared.
+func (m *Matcher) applyExceptions(ruleIDs []uint32) []uint32 {
+	isException := func(id uint32) bool { return m.precedence[id].exception }
+	if !slices.ContainsFunc(ruleIDs, isException) {
+		return ruleIDs
+	}
+	return slices.DeleteFunc(slices.Clone(ruleIDs), func(id uint32) bool {
+		return isException(id) || slices.ContainsFunc(ruleIDs, func(other uint32) bool {
+			return m.precedence[other].overrules(m.precedence[id])
+		})
+	})
 }
 
 // dropUnanchored removes the start-anchored rules that matched only a parent

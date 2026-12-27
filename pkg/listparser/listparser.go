@@ -8,8 +8,8 @@
 //   - Start anchors: "|example.com^", which excludes subdomains
 //   - Partial names: "||countly.", "||countly-", "-ads1.", ".example.com^", "-ads.example.com^"
 //   - Hosts entries: "0.0.0.0 example.com", "127.0.0.1 example.com"
-//   - $badfilter rules, which disable another rule and match nothing themselves;
-//     ParseFileResult returns them and DisableRules applies them
+//   - $badfilter rules, which disable another rule of the same file and match
+//     nothing themselves
 //
 // Unsupported constructs (skipped; counted by reason in one warning per file,
 // and logged individually at debug level):
@@ -59,30 +59,18 @@ type Rule struct {
 	StartAnchored bool
 	// Source is the origin of this rule, typically "filepath:line".
 	Source string
+	// List is the path of the list file that contains this rule. Exceptions in a
+	// denylist apply only to rules of the same List.
+	List string
 	// IsAllow is true for exception/whitelist rules (@@).
 	IsAllow bool
-	// Identity is the rule as written, in lower case and with its modifiers in
-	// canonical order. A $badfilter rule disables the rules whose Identity equals
-	// its Target. It is empty for hosts entries, which $badfilter cannot name.
-	Identity string
-}
-
-// Badfilter represents one $badfilter rule. It matches no name itself but
-// disables the rules that are identical apart from the $badfilter modifier.
-type Badfilter struct {
-	// Target is the Identity of the rules to disable.
-	Target string
-	// Source is the origin of this rule, typically "filepath:line".
-	Source string
-}
-
-// FileResult holds the content of one parsed filter list.
-type FileResult struct {
-	// Rules holds the blocking and exception rules in file order. Rules that a
-	// $badfilter rule names are still included.
-	Rules []Rule
-	// Badfilters holds the $badfilter rules in file order.
-	Badfilters []Badfilter
+	// Important is true for rules with the $important modifier, which take
+	// precedence over rules without it.
+	Important bool
+	// identity is the rule as written, in lower case and with its modifiers in
+	// canonical order. A $badfilter rule disables the rules whose identity equals
+	// its target. It is empty for hosts entries, which $badfilter cannot name.
+	identity string
 }
 
 // Logger is the minimal logging sink required by the parser.
@@ -118,22 +106,9 @@ func (nopLogger) Infof(string, ...interface{}) {}
 // line failures are skipped so callers can continue with partially valid
 // upstream lists.
 //
-// ParseFile does not apply $badfilter rules, because they may name rules in
-// other files. Callers that need them use ParseFileResult with DisableRules.
-func ParseFile(path string, logger Logger) ([]Rule, error) {
-	result, err := ParseFileResult(path, logger)
-	return result.Rules, err
-}
-
-// ParseFileResult loads one filter list like ParseFile and additionally returns
-// its $badfilter rules.
-//
-// The path parameter may point to AdGuard, EasyList, or hosts-style files. The
-// logger parameter may be nil and receives the same messages as in ParseFile;
-// $badfilter rules are not among the skipped rules. On a terminal read error,
-// the result holds what was parsed before it. The blockloader package calls it
-// for each file and passes the combined results of a directory to DisableRules.
-func ParseFileResult(path string, logger Logger) (result FileResult, err error) {
+// $badfilter rules disable the identical rules of the same file, before or after
+// them. A list speaks only for itself, so other files are not affected.
+func ParseFile(path string, logger Logger) (rules []Rule, err error) {
 	if logger == nil {
 		logger = nopLogger{}
 	}
@@ -141,7 +116,7 @@ func ParseFileResult(path string, logger Logger) (result FileResult, err error) 
 	cleanPath := filepath.Clean(path)
 	f, err := os.Open(cleanPath)
 	if err != nil {
-		return FileResult{}, fmt.Errorf("listparser: open %s: %w", cleanPath, err)
+		return nil, fmt.Errorf("listparser: open %s: %w", cleanPath, err)
 	}
 	defer func() {
 		if closeErr := f.Close(); closeErr != nil && err == nil {
@@ -153,18 +128,16 @@ func ParseFileResult(path string, logger Logger) (result FileResult, err error) 
 	scanner.Buffer(make([]byte, maxRuleLineBytes), maxRuleLineBytes)
 	lineNum := 0
 	skipped := make(map[skipReason]int)
+	badfilters := make(map[string]int)
 	for scanner.Scan() {
 		lineNum++
 		if lineNum > maxLinesPerFile {
-			return result, fmt.Errorf("listparser: %s exceeds max line count (%d)", cleanPath, maxLinesPerFile)
+			return rules, fmt.Errorf("listparser: %s exceeds max line count (%d)", cleanPath, maxLinesPerFile)
 		}
 		line := scanner.Text()
 		rule, parseErr := ParseLine(line)
 		if target, ok := badfilterTarget(parseErr); ok {
-			result.Badfilters = append(result.Badfilters, Badfilter{
-				Target: target,
-				Source: fmt.Sprintf("%s:%d", cleanPath, lineNum),
-			})
+			badfilters[target] = lineNum
 			continue
 		}
 		if parseErr != nil {
@@ -175,54 +148,42 @@ func ParseFileResult(path string, logger Logger) (result FileResult, err error) 
 			continue
 		}
 		rule.Source = fmt.Sprintf("%s:%d", cleanPath, lineNum)
-		result.Rules = append(result.Rules, rule)
+		rule.List = cleanPath
+		rules = append(rules, rule)
 		// Multi-domain hosts lines may contain additional domains after the first.
 		for _, extra := range extraHostsDomains(line, rule.IsAllow) {
-			extra.Source = rule.Source
-			result.Rules = append(result.Rules, extra)
+			extra.Source, extra.List = rule.Source, rule.List
+			rules = append(rules, extra)
 		}
 	}
 	if scanErr := scanner.Err(); scanErr != nil {
 		if errors.Is(scanErr, bufio.ErrTooLong) {
-			return result, fmt.Errorf("listparser: read %s: line exceeds max length of %d bytes", cleanPath, maxRuleLineBytes)
+			return rules, fmt.Errorf("listparser: read %s: line exceeds max length of %d bytes", cleanPath, maxRuleLineBytes)
 		}
-		return result, fmt.Errorf("listparser: read %s: %w", cleanPath, scanErr)
+		return rules, fmt.Errorf("listparser: read %s: %w", cleanPath, scanErr)
 	}
 	logSkipped(logger, cleanPath, skipped)
-	return result, nil
+	return disableRules(rules, badfilters, cleanPath, logger), nil
 }
 
-// DisableRules returns the rules that no $badfilter rule disables, in their
-// original order.
-//
-// The rules and badfilters parameters usually combine all files of a directory,
-// so that the result does not depend on the file order. A rule is disabled if
-// its Identity equals the Target of a badfilter: "||example.com^$badfilter"
-// disables "||example.com^", but neither "||ads.example.com^" nor
-// "||example.com^$important". The logger parameter may be nil and receives each
-// disabled rule at debug level. The rules slice is reused for the result, so
-// callers must not use it afterwards.
-func DisableRules(rules []Rule, badfilters []Badfilter, logger Logger) []Rule {
+// disableRules removes the rules of one file that its $badfilter rules name, given
+// as line numbers by target. It reuses the rules slice for the result.
+func disableRules(rules []Rule, badfilters map[string]int, path string, logger Logger) []Rule {
+	// Hosts entries have no identity, so an empty target would disable them all.
+	delete(badfilters, "")
 	if len(badfilters) == 0 {
 		return rules
 	}
-	if logger == nil {
-		logger = nopLogger{}
-	}
-	sources := make(map[string]string, len(badfilters))
-	for _, b := range badfilters {
-		// Hosts entries have no Identity, so an empty Target would disable them all.
-		if b.Target != "" {
-			sources[b.Target] = b.Source
-		}
-	}
-	return slices.DeleteFunc(rules, func(r Rule) bool {
-		source, disabled := sources[r.Identity]
+	total := len(rules)
+	rules = slices.DeleteFunc(rules, func(r Rule) bool {
+		line, disabled := badfilters[r.identity]
 		if disabled {
-			logger.Debugf("%s: rule disabled by $badfilter rule in %s: %s", r.Source, source, truncate(r.Identity))
+			logger.Debugf("%s: rule disabled by $badfilter rule in line %d: %s", r.Source, line, truncate(r.identity))
 		}
 		return disabled
 	})
+	logger.Infof("listparser: %s: $badfilter disabled %d rules", path, total-len(rules))
+	return rules
 }
 
 // skipReason classifies why a rule was skipped, for the summary per file.
@@ -283,7 +244,7 @@ func logSkipped(logger Logger, path string, skipped map[skipReason]int) {
 	logger.Warnf("listparser: %s: skipped %d unsupported or invalid rules (%s)", path, total, strings.Join(parts, ", "))
 }
 
-// badfilterError tells ParseFileResult that a line is a $badfilter rule. It is
+// badfilterError tells ParseFile that a line is a $badfilter rule. It is
 // an error because ParseLine has no rule to return that could match a name.
 type badfilterError struct {
 	target string
@@ -390,7 +351,8 @@ func ParseLine(line string) (Rule, error) {
 		Pattern:       pattern,
 		StartAnchored: startAnchored,
 		IsAllow:       isAllow,
-		Identity:      ruleIdentity(work, modifiers, isAllow),
+		Important:     hasModifier(modifiers, "important"),
+		identity:      ruleIdentity(work, modifiers, isAllow),
 	}, nil
 }
 
