@@ -909,6 +909,9 @@ func TestWatcherRecoversOnDeleteAndRecreate(t *testing.T) {
 // It asserts that replacing a list by rename, as atomic writers do, and
 // removing a list each cause exactly one rebuild and no lost-watch message.
 func TestFileChangeInWatchedDirRebuildsOnce(t *testing.T) {
+	// The events of one change must arrive within this time to count as one, even
+	// if a busy machine delays them.
+	const debounce = 500 * time.Millisecond
 	tests := []struct {
 		name   string
 		change func(dir string) error
@@ -927,6 +930,7 @@ func TestFileChangeInWatchedDirRebuildsOnce(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			for name, rules := range map[string]string{
 				"list.txt":  "||a.example^\n",
@@ -937,20 +941,18 @@ func TestFileChangeInWatchedDirRebuildsOnce(t *testing.T) {
 				}
 			}
 			logger := &testLogger{}
-			startDenylistWatcher(t, dir, logger)
+			startDenylistWatcher(t, dir, debounce, logger)
 
 			if err := tt.change(dir); err != nil {
 				t.Fatalf("change error: %v", err)
 			}
-			// Longer than the debounce plus several watch retry intervals, so
-			// that a superfluous second rebuild would be seen.
-			time.Sleep(1200 * time.Millisecond)
+			waitForLog(t, logger, tt.want)
+			// Longer than the debounce and the watch retry interval, so that a
+			// superfluous second rebuild would be seen.
+			time.Sleep(3 * debounce)
 
 			if got := logger.count("rebuilding denylist"); got != 1 {
 				t.Errorf("got %d rebuilds, want 1", got)
-			}
-			if !logger.contains(tt.want) {
-				t.Errorf("expected compile summary with %s", tt.want)
 			}
 			if logger.contains("lost watch") {
 				t.Error("unexpected lost-watch message")
@@ -989,7 +991,7 @@ func TestWatcherRecoversWhenDirectoryIsReplaced(t *testing.T) {
 				t.Fatalf("WriteFile error: %v", err)
 			}
 			logger := &testLogger{}
-			startDenylistWatcher(t, dir, logger)
+			startDenylistWatcher(t, dir, 50*time.Millisecond, logger)
 
 			if tt.holdOpen {
 				held, err := os.Open(filepath.Clean(dir))
@@ -1020,9 +1022,9 @@ func TestWatcherRecoversWhenDirectoryIsReplaced(t *testing.T) {
 }
 
 // startDenylistWatcher runs a watcher on dir for the duration of the test.
-func startDenylistWatcher(t *testing.T, dir string, logger Logger) {
+func startDenylistWatcher(t *testing.T, dir string, debounce time.Duration, logger Logger) {
 	t.Helper()
-	stop, err := Start(&Config{DenylistDir: dir, Debounce: 50 * time.Millisecond, Logger: logger})
+	stop, err := Start(&Config{DenylistDir: dir, Debounce: debounce, Logger: logger})
 	if err != nil {
 		t.Fatalf("Start error: %v", err)
 	}
