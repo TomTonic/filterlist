@@ -22,6 +22,7 @@ const (
 	nfaFlagHasLiteral uint8 = 1 << iota // state has a labeled literal transition
 	nfaFlagHasAnyDNS                    // state has a wildcard (any-DNS-char) transition
 	nfaFlagAccept                       // state is an accept state
+	nfaFlagHasClass                     // state has a transition for a set of characters
 )
 
 // nfaState is one node in the Thompson NFA.
@@ -35,9 +36,12 @@ const (
 // # Field Layout
 //
 //   - literalTo:    target state ID for the single labeled literal transition
-//   - anyDNSTo:     target state ID for the wildcard (any-char) transition
+//     or for the transition of a character class
+//   - anyDNSTo:     target state ID for the wildcard (any-char) transition, or
+//     the index in nfa.classes if the state has a character class; no state
+//     has both
 //   - literalIndex: which alphabet slot the literal transition uses
-//   - flags:        packed booleans (hasLiteral, hasAnyDNS, accept)
+//   - flags:        packed booleans (hasLiteral, hasAnyDNS, accept, hasClass)
 //   - epsilon:      fan-out targets for ε-transitions (typically 0–2 entries)
 //   - ruleIDs:      non-nil only on accept states; identifies originating rules
 type nfaState struct {
@@ -51,6 +55,7 @@ type nfaState struct {
 
 func (s *nfaState) hasLiteralTransition() bool { return s.flags&nfaFlagHasLiteral != 0 }
 func (s *nfaState) hasAnyDNSTransition() bool  { return s.flags&nfaFlagHasAnyDNS != 0 }
+func (s *nfaState) hasClassTransition() bool   { return s.flags&nfaFlagHasClass != 0 }
 func (s *nfaState) isAccept() bool             { return s.flags&nfaFlagAccept != 0 }
 
 func (s *nfaState) setAccept(accept bool) {
@@ -63,8 +68,9 @@ func (s *nfaState) setAccept(accept bool) {
 
 // nfa holds the complete Thompson NFA before subset construction.
 type nfa struct {
-	states []nfaState
-	start  int
+	states  []nfaState
+	start   int
+	classes []uint64 // character classes as bit sets of alphabet indexes
 }
 
 // addState appends a fresh state with no transitions and returns its ID.
@@ -169,6 +175,7 @@ func combineNFAs(nfas []*nfa) (*nfa, error) {
 			combined.states[newID].ruleIDs = append([]uint32(nil), s.ruleIDs...)
 		}
 		// Rewrite transitions with the offset applied.
+		classOffset := uint32(len(combined.classes)) //nolint:gosec // len() is always ≥0
 		for i, s := range sub.states {
 			iOff := i + int(offset)
 			for _, t := range s.epsilon {
@@ -185,7 +192,13 @@ func combineNFAs(nfas []*nfa) (*nfa, error) {
 				combined.states[iOff].anyDNSTo = s.anyDNSTo + offset
 				combined.states[iOff].flags |= nfaFlagHasAnyDNS
 			}
+			if s.hasClassTransition() {
+				combined.states[iOff].literalTo = s.literalTo + offset
+				combined.states[iOff].anyDNSTo = s.anyDNSTo + classOffset
+				combined.states[iOff].flags |= nfaFlagHasClass
+			}
 		}
+		combined.classes = append(combined.classes, sub.classes...)
 		// ε-transition from the shared start to this sub-NFA's start.
 		if err := combined.addTrans(newStart, epsilon, sub.start+int(offset)); err != nil {
 			return nil, err

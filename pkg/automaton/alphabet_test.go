@@ -12,7 +12,7 @@ import (
 func TestRuneToIndexAllDNSChars(t *testing.T) {
 	// Every DNS char must map to a unique index in [0, AlphabetSize).
 	seen := make(map[byte]rune)
-	for _, r := range "abcdefghijklmnopqrstuvwxyz0123456789-._" {
+	for _, r := range "abcdefghijklmnopqrstuvwxyz0123456789-._:" {
 		idx := runeToIndex(r)
 		if idx == noAlphabetIndex || int(idx) >= AlphabetSize {
 			t.Fatalf("runeToIndex(%q) = %d, want [0,%d)", r, idx, AlphabetSize)

@@ -266,10 +266,13 @@ func TestParseLineReportsSkipReason(t *testing.T) {
 		line string
 		want skipReason
 	}{
-		{`/^139\.45\.197\.2(4[0-9]|5[0-4])/`, skipRegex},
-		{`/^anon1.gt\d{6}.com$/`, skipRegex},
-		{`/^ads\./$important`, skipRegex},
-		{`@@/\.(gif|png)#(\/ad-)/`, skipRegex},
+		{`/^139\.45\.197\.2(4[0-9]|5[0-4]):/`, skipRegexNoName},
+		{`/^https:\/\/anon1.gt\d{6}.com/`, skipRegexNoName},
+		{`@@/\.(gif|png)#(\/ad-)/`, skipRegexNoName},
+		{`/^(?!www\.)ads/`, skipRegex},
+		{`/(a|b).{20}c/`, skipRegex},
+		{`//`, skipRegex},
+		{`/^ads\./$script`, skipModifier},
 		{"/ads/banner", skipPath},
 		{"||example.com/path^", skipPath},
 		{"://example.com/path", skipPath},
@@ -291,6 +294,49 @@ func TestParseLineReportsSkipReason(t *testing.T) {
 				t.Errorf("ParseLine(%q) reason = %q, want %q", tt.line, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestParseLineRegexRule verifies that users can write rules as regular
+// expressions and disable them again.
+//
+// This test covers the parsing of /regex/ rules in the listparser package.
+//
+// It asserts the fields of the rule for the possible forms, that the expression
+// keeps its case, in which \d and \D differ, and the target of $badfilter.
+func TestParseLineRegexRule(t *testing.T) {
+	tests := []struct {
+		line string
+		want Rule
+	}{
+		{`/^ads[0-9]+\./`, Rule{Pattern: `^ads[0-9]+\.`}},
+		{`@@/^ads\D\./`, Rule{Pattern: `^ads\D\.`, IsAllow: true}},
+		{`/^ads\.x$/$important`, Rule{Pattern: `^ads\.x$`, Important: true}},
+		{`/^(ads|x##)\./`, Rule{Pattern: `^(ads|x##)\.`}},
+		{`/^188\.42\.84\.\d{1,3}/`, Rule{Pattern: `^188\.42\.84\.\d{1,3}`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.line, func(t *testing.T) {
+			got, err := ParseLine(tt.line)
+			if err != nil {
+				t.Fatalf("ParseLine error: %v", err)
+			}
+			tt.want.Regex = true
+			tt.want.identity = tt.line
+			if got != tt.want {
+				t.Errorf("rule = %+v, want %+v", got, tt.want)
+			}
+			if display := got.DisplayPattern(); display != "/"+tt.want.Pattern+"/" {
+				t.Errorf("DisplayPattern() = %q", display)
+			}
+		})
+	}
+	if rule, err := ParseLine("||Example.com^"); err != nil || rule.Regex || rule.DisplayPattern() != "example.com" {
+		t.Errorf("ordinary rule = %+v, %v; want no regular expression", rule, err)
+	}
+	_, err := ParseLine(`/^ads\D/$badfilter`)
+	if target, ok := badfilterTarget(err); !ok || target != `/^ads\D/` {
+		t.Errorf("$badfilter target = %q, %v", target, ok)
 	}
 }
 
@@ -333,8 +379,8 @@ func TestParseFileSummarizesSkippedRules(t *testing.T) {
 	}{
 		{
 			name:      "summarizes skipped rules by reason",
-			content:   "||ok.example^\n/ads/banner\n/ads[0-9]/\n/track[0-9]/\n",
-			warning:   "skipped 3 unsupported or invalid rules (regular expression: 2, path-based rule: 1)",
+			content:   "||ok.example^\n/ads/banner\n/ads[0-9]/\n/(?=ads)/\n/\\bads/\n",
+			warning:   "skipped 3 unsupported or invalid rules (unsupported regular expression: 2, path-based rule: 1)",
 			wantDebug: 3,
 		},
 		{

@@ -843,3 +843,93 @@ func TestMatchTarget(t *testing.T) {
 		t.Error("nil matcher should not match")
 	}
 }
+
+// TestRegexRules verifies that users can block and allow names with regular
+// expressions, together with all other kinds of rules.
+//
+// This test covers the path from a filter list line through the listparser
+// package to a lookup in the matcher package.
+//
+// It compiles a list with expressions of all shapes, exceptions, and $important,
+// and asserts for both matcher modes which rules block a name.
+func TestRegexRules(t *testing.T) {
+	lines := []string{
+		`/^ads[0-9]+\./`,              // 0
+		`/(^|\.)track(er)?\./`,        // 1
+		`/\.(top|zip)$/`,              // 2
+		`/^(a|c)\.[0-9a-f]{8}\.com$/`, // 3
+		`||example.com^`,              // 4
+		`@@/^ads1\.good\./`,           // 5
+		`@@||fine.top^`,               // 6
+		`/^ads7\./$important`,         // 7
+		`||*-cdn.example.net^`,        // 8
+	}
+	var rules []listparser.Rule
+	for _, line := range lines {
+		rule, err := listparser.ParseLine(line)
+		if err != nil {
+			t.Fatalf("ParseLine(%q) error: %v", line, err)
+		}
+		rules = append(rules, rule)
+	}
+	tests := []struct {
+		name string
+		want []uint32
+	}{
+		{"ads12.example.org", []uint32{0}},
+		{"ADS12.Example.com", []uint32{0, 4}},
+		{"myads12.example.org", nil},
+		{"x.tracker.example.org", []uint32{1}},
+		{"backtrack.example.org", nil},
+		{"shop.zip", []uint32{2}},
+		{"shop.zip.example.org", nil},
+		{"a.0123abcd.com", []uint32{3}},
+		{"a.0123abcg.com", nil},
+		{"ads1.good.example.org", nil},
+		{"ads1.good.top", nil},
+		{"www.fine.top", nil},
+		{"ads7.fine.top", []uint32{7}},
+		{"x-cdn.example.net", []uint32{8}},
+	}
+	for _, mode := range []Mode{ModeHybrid, ModeDFA} {
+		m, err := CompileRules(rules, CompileOptions{Mode: mode, Exceptions: true})
+		if err != nil {
+			t.Fatalf("CompileRules error: %v", err)
+		}
+		for _, tt := range tests {
+			matched, ids := m.Match(tt.name)
+			got := slices.Sorted(slices.Values(ids))
+			if matched != (len(tt.want) > 0) || !slices.Equal(got, tt.want) {
+				t.Errorf("mode %s, %s: got %v %v, want %v", mode, tt.name, matched, got, tt.want)
+			}
+		}
+	}
+	if _, err := CompileRules([]listparser.Rule{{Pattern: "(", Regex: true}}, CompileOptions{}); err == nil {
+		t.Error("expected an error for an invalid expression")
+	}
+}
+
+// TestManyRegexesStaySmall verifies that users can load a long list of regular
+// expressions without reaching the state limit.
+//
+// This test covers the separate DFAs per shape in the matcher package.
+//
+// It compiles 60 unanchored expressions. A DFA that remembered which of them have
+// already matched would need up to 2^60 states; the test asserts a small number.
+func TestManyRegexesStaySmall(t *testing.T) {
+	var rules []listparser.Rule
+	for i := range 20 {
+		c, d := string(rune('a'+i)), string(rune('b'+i))
+		rules = append(rules,
+			listparser.Rule{Regex: true, Pattern: c + "x" + d + "[0-9]+"},
+			listparser.Rule{Regex: true, Pattern: "^" + c + d + "[0-9]*[_.-]"},
+			listparser.Rule{Regex: true, Pattern: c + "q" + d + `\.(com|net)$`})
+	}
+	m, err := CompileRules(rules, CompileOptions{MaxStates: 2000})
+	if err != nil {
+		t.Fatalf("CompileRules error: %v", err)
+	}
+	if matched, ids := m.Match("ab1.cxd7.eqf.net"); !matched || len(ids) != 3 {
+		t.Errorf("got %v %v, want 3 matching rules", matched, ids)
+	}
+}

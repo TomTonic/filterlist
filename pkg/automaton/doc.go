@@ -5,7 +5,8 @@
 //
 // The pipeline follows classic automaton theory in five stages:
 //
-//  1. Thompson NFA construction — each pattern becomes a small NFA (nfa.go)
+//  1. Thompson NFA construction — each pattern becomes a small NFA (nfa.go,
+//     regex.go)
 //  2. NFA combination — individual NFAs merge via epsilon fan-out (nfa.go)
 //  3. Subset (powerset) construction — NFA → deterministic DFA (subset.go)
 //  4. Hopcroft minimization — merge equivalent DFA states (minimize.go)
@@ -14,9 +15,13 @@
 // # Pattern Language
 //
 // The supported pattern language is intentionally small:
-//   - Literal characters: a-z, 0-9, '-', '.', '_'
+//   - Literal characters: a-z, 0-9, '-', '.', '_', and ':' for IPv6 addresses
 //   - Wildcard: '*' matches zero or more DNS characters
 //   - Patterns are implicitly anchored (full match required)
+//
+// Patterns with [Pattern.Regex] set are regular expressions instead. They are
+// searched anywhere in the input and read from left to right, with [DFA.Match] or
+// [DFA.MatchPrefix] depending on their [regexnfa.Shape].
 //
 // # Reversed-Pattern Domain Matching
 //
@@ -55,6 +60,7 @@
 //
 //   - alphabet.go — DNS character ↔ transition-index mapping
 //   - nfa.go      — Thompson NFA types and ε-closure
+//   - regex.go    — NFAs for regular expressions, see package regexnfa
 //   - subset.go   — powerset (subset) construction
 //   - minimize.go — Hopcroft partition-refinement minimization
 //   - dfa.go      — exported [DFA] type, [DFA.Match] and [DFA.MatchDomain]

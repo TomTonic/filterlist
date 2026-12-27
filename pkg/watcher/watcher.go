@@ -649,7 +649,7 @@ func ruleSources(rules []listparser.Rule) []string {
 func rulePatterns(rules []listparser.Rule) []string {
 	patterns := make([]string, len(rules))
 	for i, r := range rules {
-		patterns[i] = r.Pattern
+		patterns[i] = r.DisplayPattern()
 	}
 	return patterns
 }

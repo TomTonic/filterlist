@@ -12,7 +12,7 @@
 // preserved: a rule for "example.com" matches both the exact domain and any
 // subdomain such as "www.example.com".
 //
-// The automaton is split into up to three DFAs, because these kinds of patterns
+// The automaton is split into several DFAs, because these kinds of patterns
 // would multiply each other's states in a common DFA:
 //
 //   - closed patterns, which start and end with a literal: "ads*.example.com"
@@ -23,7 +23,11 @@
 // position of the name instead. The DFA then need not remember which of these
 // patterns it has already seen, which would double its size per pattern.
 //
-// DFA patterns are compiled in reversed form and matched against the input
+// Regular expressions are compiled into DFAs of their own, one for each
+// combination of open and anchored ends. They are read from left to right and
+// have no label boundaries.
+//
+// The other DFA patterns are compiled in reversed form and matched against the input
 // walked from right to left. The reversal naturally anchors the pattern at the
 // domain suffix, and the [automaton.DFA.MatchDomain] method records a hit
 // whenever an accepting state coincides with a DNS label boundary ('.' or
@@ -52,6 +56,7 @@ import (
 
 	"github.com/TomTonic/filterlist/pkg/automaton"
 	"github.com/TomTonic/filterlist/pkg/listparser"
+	"github.com/TomTonic/filterlist/pkg/regexnfa"
 	"github.com/TomTonic/filterlist/pkg/suffixmap"
 )
 
@@ -185,29 +190,51 @@ func (a startAnchor) holds(input string) bool {
 
 // groupDFA is the compiled DFA of one pattern group.
 type groupDFA struct {
-	dfa *automaton.DFA
-	// openStart marks patterns compiled without their leading '*', which must
-	// be accepted at any position of the name instead of at label boundaries.
-	openStart bool
+	dfa    *automaton.DFA
+	accept acceptance
 }
+
+// acceptance selects how a DFA is queried.
+type acceptance uint8
+
+const (
+	// atLabels accepts reversed patterns at label boundaries.
+	atLabels acceptance = iota
+	// atAnyStart accepts reversed patterns that were compiled without their leading
+	// '*' at any position of the name.
+	atAnyStart
+	// atNameEnd accepts regular expressions that must reach the end of the name.
+	atNameEnd
+	// atAnyEnd accepts regular expressions that are open at their end.
+	atAnyEnd
+)
 
 // match looks input up with the acceptance rule of the pattern group.
 func (g groupDFA) match(input string) (matched bool, ruleIDs []uint32) {
-	if g.openStart {
+	switch g.accept {
+	case atAnyStart:
 		return g.dfa.MatchSuffix(input)
+	case atNameEnd:
+		return g.dfa.Match(input)
+	case atAnyEnd:
+		return g.dfa.MatchPrefix(input)
+	case atLabels:
 	}
 	return g.dfa.MatchDomain(input)
 }
 
-// patternGroup collects reversed patterns that share the same open ends and can
+// patternGroup collects patterns that share the same open ends and can
 // therefore be compiled into one DFA without multiplying each other's states.
 type patternGroup struct {
-	openStart bool
-	patterns  []automaton.Pattern
+	accept   acceptance
+	patterns []automaton.Pattern
 }
 
 // CompileRules compiles parsed rules into the runtime representation selected
 // by opts.Mode.
+//
+// Rules with Regex set are compiled as regular expressions in both modes. An
+// invalid one makes CompileRules fail; the listparser package skips such rules.
 //
 // The rules parameter contains parsed filter list entries. Each rule's Pattern
 // field is inspected and lowercased. In the default hybrid mode, patterns
@@ -221,7 +248,7 @@ type patternGroup struct {
 // a rule with IsAllow cancels the matches of the other rules of its List, unless
 // only the other rule is Important.
 //
-// All DFA patterns are stored in reversed form so that
+// All other DFA patterns are stored in reversed form so that
 // [automaton.DFA.MatchDomain] can walk the input backwards and check
 // acceptance at DNS label boundaries, preserving ||domain^ semantics without
 // extra synthetic patterns.
@@ -238,11 +265,15 @@ func CompileRules(rules []listparser.Rule, opts CompileOptions) (*Matcher, error
 
 	// Split rules into literals and wildcards.
 	literalEntries := make(map[string][]uint32)
-	var dfaPatterns []automaton.Pattern
+	var dfaPatterns, regexes []automaton.Pattern
 	wildcardCount := 0
 	anchors := make(map[uint32]startAnchor)
 
 	for i, r := range rules {
+		if r.Regex {
+			regexes = append(regexes, automaton.Pattern{Expr: r.Pattern, RuleID: uint32(i), Regex: true})
+			continue
+		}
 		pattern := strings.ToLower(r.Pattern)
 		if r.StartAnchored {
 			anchors[uint32(i)] = newStartAnchor(pattern)
@@ -258,10 +289,14 @@ func CompileRules(rules []listparser.Rule, opts CompileOptions) (*Matcher, error
 		}
 	}
 
-	logf("matcher: %d rules → %d literal, %d wildcard, mode=%s",
-		len(rules), len(literalEntries), wildcardCount, mode)
+	logf("matcher: %d rules → %d literal, %d wildcard, %d regular expressions, mode=%s",
+		len(rules), len(literalEntries), wildcardCount, len(regexes), mode)
 
-	dfas, err := compileGroups(groupPatterns(dfaPatterns), opts)
+	regexGroups, err := groupRegexes(regexes)
+	if err != nil {
+		return nil, err
+	}
+	dfas, err := compileGroups(append(groupPatterns(dfaPatterns), regexGroups...), opts)
 	if err != nil {
 		return nil, err
 	}
@@ -301,12 +336,37 @@ func groupPatterns(patterns []automaton.Pattern) []patternGroup {
 	}
 
 	var groups []patternGroup
-	for _, g := range []patternGroup{{patterns: closed}, {patterns: openEnd}, {openStart: true, patterns: openStart}} {
+	for _, g := range []patternGroup{{patterns: closed}, {patterns: openEnd}, {accept: atAnyStart, patterns: openStart}} {
 		if len(g.patterns) > 0 {
 			groups = append(groups, g)
 		}
 	}
 	return groups
+}
+
+// groupRegexes sorts regular expressions by their open ends. In a common DFA,
+// expressions of different shapes would multiply each other's states.
+func groupRegexes(regexes []automaton.Pattern) ([]patternGroup, error) {
+	byShape := make(map[regexnfa.Shape][]automaton.Pattern)
+	for _, p := range regexes {
+		nfa, err := regexnfa.Parse(p.Expr)
+		if err != nil {
+			return nil, fmt.Errorf("matcher: rule %d: %w", p.RuleID, err)
+		}
+		byShape[nfa.Shape] = append(byShape[nfa.Shape], p)
+	}
+	var groups []patternGroup
+	for _, shape := range []regexnfa.Shape{{}, {OpenStart: true}, {OpenEnd: true}, {OpenStart: true, OpenEnd: true}} {
+		if len(byShape[shape]) == 0 {
+			continue
+		}
+		accept := atNameEnd
+		if shape.OpenEnd {
+			accept = atAnyEnd
+		}
+		groups = append(groups, patternGroup{accept: accept, patterns: byShape[shape]})
+	}
+	return groups, nil
 }
 
 // compileGroups compiles each group into its own DFA. The state limit and the
@@ -335,7 +395,7 @@ func compileGroups(groups []patternGroup, opts CompileOptions) ([]groupDFA, erro
 			return nil, fmt.Errorf("matcher: compile DFA (%d states used by other DFAs): %w", totalStates, err)
 		}
 		totalStates += dfa.StateCount()
-		dfas = append(dfas, groupDFA{dfa: dfa, openStart: g.openStart})
+		dfas = append(dfas, groupDFA{dfa: dfa, accept: g.accept})
 	}
 	return dfas, nil
 }
@@ -355,7 +415,7 @@ func compileGroups(groups []patternGroup, opts CompileOptions) ([]groupDFA, erro
 // The DFAs were compiled from reversed patterns, so Match delegates to
 // [automaton.DFA.MatchDomain], which walks the input backwards and checks
 // acceptance at DNS label boundaries, or to [automaton.DFA.MatchSuffix] for
-// patterns with a leading '*'.
+// patterns with a leading '*'. Regular expressions are matched forward.
 func (m *Matcher) Match(input string) (matched bool, ruleIDs []uint32) {
 	matched, ruleIDs = m.lookup(input)
 	if matched && m.precedence != nil {

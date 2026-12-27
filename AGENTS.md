@@ -8,7 +8,7 @@ hosts-style lists), blocking or forwarding queries according to configuration.
 
 All source code is Go and managed with Go modules. The top-level package holds
 the CoreDNS plugin (handler, setup, RFC name validation); the reusable building
-blocks live under `pkg/` (`listparser`, `blockloader`, `matcher`, `automaton`,
+blocks live under `pkg/` (`listparser`, `blockloader`, `matcher`, `automaton`, `regexnfa`,
 `suffixmap`, `watcher`, `metrics`). Matching uses a hybrid suffix-map + DFA
 representation; directories are hot-reloaded by a debounced fsnotify watcher.
 

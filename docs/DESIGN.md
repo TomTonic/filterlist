@@ -51,13 +51,14 @@ they are implementation mechanisms rather than the primary architectural story.
 
 ## Package Architecture
 
-The matching subsystem is organized into three packages with strict dependency
+The matching subsystem is organized into four packages with strict dependency
 directions:
 
 ```text
 pkg/matcher          (compositor)
     ├── pkg/suffixmap    (literal domain lookup, no external deps)
-    └── pkg/automaton    (wildcard DFA, no external deps)
+    └── pkg/automaton    (DFA for wildcards and regular expressions)
+            └── pkg/regexnfa (regular expression → NFA, no external deps)
 ```
 
 - **`pkg/automaton`** is a self-contained DFA compiler and matcher. It accepts
@@ -65,6 +66,10 @@ pkg/matcher          (compositor)
   NFA, runs subset construction, optionally applies Hopcroft minimization, and
   produces an array-based DFA. It has no dependency on filter list parsing or
   the suffix map.
+
+- **`pkg/regexnfa`** translates a regular expression into an NFA with the parser
+  of Go's `regexp/syntax`. `pkg/listparser` uses it as well, to skip expressions
+  that the matcher could not use.
 
 - **`pkg/suffixmap`** is a hash-based lookup structure for literal domain
   patterns implementing `||domain^` semantics: a stored entry `example.com`
@@ -113,7 +118,7 @@ watcher
        |      - allowlist: keep allow rules by default
        |      - allowlist + invert_allowlist: keep deny-style rules
        |
-      +--> CompileRules  (hybrid: literals → suffix map, wildcards → DFA; dfa: all rules → DFA)
+      +--> CompileRules  (hybrid: literals → suffix map, wildcards and regexes → DFA; dfa: all rules → DFA)
        |
        +--> Snapshot{Matcher, rule count, state count, sources, patterns}
        |
@@ -195,7 +200,9 @@ canonical `listparser.Rule` values. It also removes the rules that a
 
 Each parsed rule carries:
 
-- `Pattern`: canonical domain pattern used for automaton compilation;
+- `Pattern`: canonical domain pattern used for automaton compilation, or a
+  regular expression without its slashes;
+- `Regex`: whether `Pattern` is a regular expression;
 - `StartAnchored`: whether a single `|` anchors the pattern at the beginning of
   the name, so that subdomains do not match;
 - `Source`: `path:line` for diagnostics and debug logging;
@@ -272,7 +279,7 @@ The matcher pipeline depends on `matcher_mode`:
     during startup and hot reloads because every literal rule now participates
     in the automaton pipeline.
 
-In both modes, the patterns are split into up to three DFAs:
+In both modes, these patterns are split into up to three DFAs:
 
 | DFA | Example | Accepted |
 |-----|---------|----------|
@@ -287,6 +294,24 @@ total. The leading `*` is not compiled at all; `DFA.MatchSuffix` accepts such
 patterns at any position of the name instead. Otherwise the DFA would have to
 remember which of them it has already seen. `max_states` and `compile_timeout`
 apply to all DFAs of a directory together.
+
+Regular expressions (`/^ads[0-9]+\./`) have up to four DFAs of their own, one for
+each combination of open and anchored ends. They differ from the DFAs above:
+
+- They read the name from left to right and ignore label boundaries.
+- An expression that is open at its end is accepted as soon as it has matched
+  (`DFA.MatchPrefix`). Otherwise the DFA would have to remember every expression
+  that has already matched, which could double its size per expression.
+- `^` and `$` may occur anywhere in an expression, as in `(^|\.)ads(\.|$)`.
+
+The 11 usable expressions of the AdGuard DNS filter add about 230 states.
+
+The parser checks each expression on its own and skips it if it cannot match a
+domain name or needs more than 2,000 states. A single expression therefore cannot
+make the compile of a whole directory fail. The DFA alphabet includes the colon,
+which no domain name contains, for matching IPv6 addresses later (#117).
+Names with other characters outside the alphabet match an expression only if it
+is open at its end and matches before that character.
 
 Start-anchored rules (`|example.com^`) are stored like all others. If one of them
 matches, `Matcher.Match` also checks that the name begins with the pattern up to
@@ -408,7 +433,8 @@ This is why the snapshot contains more than just the matcher pointer.
 
 | Parameter | Default | Purpose |
 |-----------|---------|---------|
-| `max_states` | 200000 | Bounds the total size of the wildcard DFAs to limit memory growth |
+| `max_states` | 200000 | Bounds the total size of the DFAs to limit memory growth |
+| parser max states per regular expression | `2000` | Skips single expressions that would dominate the DFA |
 | `compile_timeout` | `30s` | Bounds per-directory compile time |
 | `debounce` | `300ms` | Coalesces bursts of file changes |
 | parser max line length | `8192` bytes | Bounds per-line parse memory and rejects oversized lines |

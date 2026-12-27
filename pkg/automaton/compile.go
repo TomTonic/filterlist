@@ -51,12 +51,24 @@ func shouldMinimize(opts CompileOptions) bool {
 // Pattern pairs a canonical filter expression with a caller-assigned rule ID.
 //
 // Expr is a lowercase DNS pattern using the supported alphabet (a-z, 0-9,
-// '-', '.', '_', '*'). RuleID is preserved through compilation into the DFA's
+// '-', '.', '_', ':', '*'). With Regex set, it is a regular expression in the
+// syntax of Go's regexp package instead, which is searched anywhere in the input
+// and read from left to right; combine only expressions with the same
+// [regexnfa.Shape] in one DFA. RuleID is preserved through compilation into the DFA's
 // accept states so callers can trace a match back to its originating filter
 // rule.
 type Pattern struct {
 	Expr   string // canonical pattern (lowercase DNS chars and '*')
 	RuleID uint32 // caller-assigned identifier for match attribution
+	Regex  bool   // Expr is a regular expression
+}
+
+// buildNFA constructs the NFA for one pattern of either kind.
+func buildNFA(p Pattern) (*nfa, error) {
+	if p.Regex {
+		return buildRegexNFA(p.Expr, p.RuleID)
+	}
+	return buildPatternNFA(strings.ToLower(p.Expr), p.RuleID)
 }
 
 // Compile transforms a set of filter patterns into a minimized, table-based
@@ -66,7 +78,7 @@ type Pattern struct {
 // rule ID that is preserved in accept states for match attribution.
 //
 // The pipeline is:
-//  1. Build one Thompson NFA per pattern ([buildPatternNFA])
+//  1. Build one Thompson NFA per pattern ([buildPatternNFA], [buildRegexNFA])
 //  2. Combine all NFAs via epsilon fan-out ([combineNFAs])
 //  3. Subset (powerset) construction → deterministic DFA ([subsetConstruction])
 //  4. Optionally minimize via Hopcroft's algorithm ([hopcroftMinimize])
@@ -101,8 +113,7 @@ func Compile(patterns []Pattern, opts CompileOptions) (*DFA, error) {
 		if !deadline.IsZero() && time.Now().After(deadline) {
 			return nil, fmt.Errorf("automaton: compile timeout after %d/%d patterns", i, len(patterns))
 		}
-		expr := strings.ToLower(p.Expr)
-		n, err := buildPatternNFA(expr, p.RuleID)
+		n, err := buildNFA(p)
 		if err != nil {
 			return nil, fmt.Errorf("automaton: pattern %d: %w", i, err)
 		}
