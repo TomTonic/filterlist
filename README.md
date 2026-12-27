@@ -113,7 +113,7 @@ Exception rules in a downloaded denylist are therefore not applied, unless the f
 - `*` matches any number of characters, including dots and underscores.
 - Names may contain underscores, as in `||_dns-sd._udp.home.arpa^`, and international characters, as in `||münchen.example^`.
 - `://example.com^` is treated like `||example.com^`.
-- These modifiers are accepted but have no effect: `$important`, `$document`, `$all`, `$popup`, `$match-case`, `$badfilter`, `$first-party` (`$1p`), and `$third-party` (`$3p`).
+- These modifiers are accepted but have no effect: `$important`, `$document`, `$all`, `$popup`, `$match-case`, `$first-party` (`$1p`), and `$third-party` (`$3p`).
 
 ### Skipped rules
 
@@ -124,6 +124,7 @@ Rules that need more than the DNS name are skipped, not partially applied:
 | Cosmetic, scriptlet, and HTML rules | `example.com##.banner`, `example.com#%#//scriptlet(...)`, `$$script[...]` |
 | Paths and URLs | `\|\|example.com/path^`, `/ads/banner` |
 | Other modifiers | `\|\|example.com^$script`, `\|\|example.com^$domain=example.org` |
+| `$badfilter` rules, which disable another rule and block nothing themselves | `\|\|example.com^$badfilter` |
 | Regular expressions | `/^ads[0-9]+\./` |
 
 For each file, one warning counts the skipped rules by reason. To see the single rules, run `filterlist-check validate --verbose` or use the CoreDNS debug log.

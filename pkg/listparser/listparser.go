@@ -13,6 +13,7 @@
 //   - Regular expressions: "/^ads[0-9]+\./"
 //   - Non-network rules (##, #@#, #?#, #$#, $$, #%, ...)
 //   - Advanced modifiers that change rule semantics ($script, $domain=, etc.)
+//   - $badfilter rules, which disable another rule and block nothing themselves
 //   - Path-only rules without hostnames
 package listparser
 
@@ -148,6 +149,7 @@ const (
 	skipNonNetwork  skipReason = "cosmetic or scriptlet rule"
 	skipRegex       skipReason = "regular expression"
 	skipModifier    skipReason = "unsupported modifier"
+	skipBadfilter   skipReason = "badfilter rule"
 	skipPath        skipReason = "path-based rule"
 	skipHostsIP     skipReason = "hosts entry with other address"
 	skipInvalidName skipReason = "invalid domain name"
@@ -255,6 +257,12 @@ func ParseLine(line string) (Rule, error) {
 	// non-domain modifiers but still try to extract the domain part.
 	if idx := strings.LastIndex(work, "$"); idx >= 0 {
 		modifiers := work[idx+1:]
+		// A $badfilter rule disables another rule that is identical apart from
+		// the modifier. It never blocks or allows a name itself, so keeping the
+		// domain part would invert what the list author wrote.
+		if hasModifier(modifiers, "badfilter") {
+			return Rule{}, skipf(skipBadfilter, "badfilter rule blocks nothing by itself: %s", truncate(line))
+		}
 		// Check for modifiers we explicitly don't support as they change semantics
 		if containsUnsupportedModifier(modifiers) {
 			return Rule{}, skipf(skipModifier, "unsupported modifier in rule: %s", truncate(line))
@@ -494,6 +502,20 @@ func expandPartialName(s string, anchored, openEnd bool) string {
 	return s
 }
 
+// hasModifier reports whether a comma-separated modifier list contains name.
+//
+// Modifier names are case-insensitive, may carry surrounding spaces, and may be
+// prefixed with the ABP negation mark, which at DNS level changes nothing:
+// "~badfilter" names the same modifier as "badfilter".
+func hasModifier(mods, name string) bool {
+	for _, p := range strings.Split(strings.ToLower(mods), ",") {
+		if strings.TrimPrefix(strings.TrimSpace(p), "~") == name {
+			return true
+		}
+	}
+	return false
+}
+
 // containsUnsupportedModifier checks a modifier string for constructs we can't handle.
 func containsUnsupportedModifier(mods string) bool {
 	parts := strings.Split(strings.ToLower(mods), ",")
@@ -509,7 +531,7 @@ func containsUnsupportedModifier(mods string) bool {
 		// Everything else is unsupported.
 		switch p {
 		case "important", "document", "all", "first-party", "1p", "third-party", "3p",
-			"badfilter", "match-case", "popup":
+			"match-case", "popup":
 			continue
 		default:
 			return true

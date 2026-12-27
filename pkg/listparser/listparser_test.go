@@ -471,10 +471,8 @@ func TestParseLineModifiersAllowed(t *testing.T) {
 		"||example.com^$first-party",
 		"||example.com^$third-party",
 		"||example.com^$important,document",
-		"||example.com^$badfilter",
 		"||example.com^$match-case",
 		"||example.com^$popup",
-		"||example.com^$important,badfilter",
 		"||example.com^$match-case,third-party",
 		"||example.com^$1p",
 		"||example.com^$3p",
@@ -572,30 +570,69 @@ func TestParseLineHashCommentsWithMarkers(t *testing.T) {
 	}
 }
 
-// TestParseLineBadfilterModifier verifies that users can keep badfilter-tagged host rules in the supported subset of the filterlist parser by asserting that the base domain still parses successfully.
-func TestParseLineBadfilterModifier(t *testing.T) {
-	// $badfilter should be accepted as a no-op, not rejected.
+// TestParseLineBadfilterRule verifies that users who keep AdGuard lists with
+// $badfilter rules do not end up blocking the names those rules were meant to
+// unblock, by asserting that such a rule is skipped instead of turned into a
+// blocking rule for its domain.
+//
+// This covers the rule parser in the filterlist plugin, which turns each line of
+// a list file into one blocking or allow rule. A $badfilter line disables another
+// rule that is identical apart from the modifier; it never matches a query.
+//
+// The test expects the badfilter rule to be reported as skipped with its own
+// reason, in every position the modifier can take: alone, after @@, next to a
+// no-op modifier, negated, and with different letter case.
+func TestParseLineBadfilterRule(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{"blocks nothing on its own", "||example.com^$badfilter"},
+		{"with public suffix", "||pl.ua^$badfilter"},
+		{"as exception rule", "@@||example.com^$badfilter"},
+		{"next to no-op modifier", "||example.com^$important,badfilter"},
+		{"before no-op modifier", "||example.com^$badfilter,match-case"},
+		{"negated", "||example.com^$~badfilter"},
+		{"upper case", "||example.com^$BadFilter"},
+		{"with spaces", "||example.com^$ important , badfilter "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ParseLine(tt.input)
+			if err == nil {
+				t.Fatalf("ParseLine(%q) = rule, want skip", tt.input)
+			}
+			if errors.Is(err, errSkip) {
+				t.Fatalf("ParseLine(%q) = errSkip, want skip reason for badfilter", tt.input)
+			}
+			if got := reasonOf(err); got != skipBadfilter {
+				t.Fatalf("ParseLine(%q) reason = %q, want %q", tt.input, got, skipBadfilter)
+			}
+		})
+	}
+}
+
+// TestParseLineBadfilterDoesNotAffectOtherRules verifies that skipping badfilter
+// rules leaves ordinary rules untouched, so a list that carries both still
+// blocks exactly the names its author listed.
+func TestParseLineBadfilterDoesNotAffectOtherRules(t *testing.T) {
 	tests := []struct {
 		input   string
 		pattern string
 		isAllow bool
 	}{
-		{"||tn.porngo.xxx^$badfilter", "tn.porngo.xxx", false},
-		{"||example.com^$badfilter", "example.com", false},
-		{"@@||example.com^$badfilter", "example.com", true},
-		{"||example.com^$important,badfilter", "example.com", false},
+		{"||example.com^", "example.com", false},
+		{"@@||example.com^", "example.com", true},
+		{"||example.com^$important", "example.com", false},
+		{"||badfilter.example.com^", "badfilter.example.com", false},
 	}
 	for _, tt := range tests {
 		rule, err := ParseLine(tt.input)
 		if err != nil {
-			t.Errorf("ParseLine(%q) unexpected error: %v", tt.input, err)
-			continue
+			t.Fatalf("ParseLine(%q) unexpected error: %v", tt.input, err)
 		}
-		if rule.Pattern != tt.pattern {
-			t.Errorf("ParseLine(%q) pattern = %q, want %q", tt.input, rule.Pattern, tt.pattern)
-		}
-		if rule.IsAllow != tt.isAllow {
-			t.Errorf("ParseLine(%q) isAllow = %v, want %v", tt.input, rule.IsAllow, tt.isAllow)
+		if rule.Pattern != tt.pattern || rule.IsAllow != tt.isAllow {
+			t.Fatalf("ParseLine(%q) = %+v, want pattern %q isAllow %v", tt.input, rule, tt.pattern, tt.isAllow)
 		}
 	}
 }
