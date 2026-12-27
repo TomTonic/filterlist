@@ -581,7 +581,7 @@ func TestParseLineHashCommentsWithMarkers(t *testing.T) {
 //
 // The test expects the badfilter rule to be reported as skipped with its own
 // reason, in every position the modifier can take: alone, after @@, next to a
-// no-op modifier, negated, and with different letter case.
+// no-op or unsupported modifier, negated, and with different letter case.
 func TestParseLineBadfilterRule(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -589,9 +589,11 @@ func TestParseLineBadfilterRule(t *testing.T) {
 	}{
 		{"blocks nothing on its own", "||example.com^$badfilter"},
 		{"with public suffix", "||pl.ua^$badfilter"},
+		{"without anchors", "wykop.pl$badfilter"},
 		{"as exception rule", "@@||example.com^$badfilter"},
 		{"next to no-op modifier", "||example.com^$important,badfilter"},
 		{"before no-op modifier", "||example.com^$badfilter,match-case"},
+		{"next to unsupported modifier", "||example.com^$script,badfilter"},
 		{"negated", "||example.com^$~badfilter"},
 		{"upper case", "||example.com^$BadFilter"},
 		{"with spaces", "||example.com^$ important , badfilter "},

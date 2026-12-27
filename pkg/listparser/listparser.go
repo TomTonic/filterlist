@@ -149,7 +149,7 @@ const (
 	skipNonNetwork  skipReason = "cosmetic or scriptlet rule"
 	skipRegex       skipReason = "regular expression"
 	skipModifier    skipReason = "unsupported modifier"
-	skipBadfilter   skipReason = "badfilter rule"
+	skipBadfilter   skipReason = "$badfilter rule"
 	skipPath        skipReason = "path-based rule"
 	skipHostsIP     skipReason = "hosts entry with other address"
 	skipInvalidName skipReason = "invalid domain name"
@@ -261,7 +261,7 @@ func ParseLine(line string) (Rule, error) {
 		// the modifier. It never blocks or allows a name itself, so keeping the
 		// domain part would invert what the list author wrote.
 		if hasModifier(modifiers, "badfilter") {
-			return Rule{}, skipf(skipBadfilter, "badfilter rule blocks nothing by itself: %s", truncate(line))
+			return Rule{}, skipf(skipBadfilter, "$badfilter rule blocks nothing by itself: %s", truncate(line))
 		}
 		// Check for modifiers we explicitly don't support as they change semantics
 		if containsUnsupportedModifier(modifiers) {
