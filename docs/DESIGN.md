@@ -198,6 +198,8 @@ canonical `listparser.Rule` values and the `$badfilter` rules of the file.
 Each parsed rule carries:
 
 - `Pattern`: canonical domain pattern used for automaton compilation;
+- `StartAnchored`: whether a single `|` anchors the pattern at the beginning of
+  the name, so that subdomains do not match;
 - `Source`: `path:line` for diagnostics and debug logging;
 - `IsAllow`: whether the source rule was an exception rule (`@@...`);
 - `Identity`: the rule as written, with normalized case and modifiers. A
@@ -281,6 +283,12 @@ total. The leading `*` is not compiled at all; `DFA.MatchSuffix` accepts such
 patterns at any position of the name instead. Otherwise the DFA would have to
 remember which of them it has already seen. `max_states` and `compile_timeout`
 apply to all DFAs of a directory together.
+
+Start-anchored rules (`|example.com^`) are stored like all others. If one of them
+matches, `Matcher.Match` also checks that the name begins with the pattern up to
+its first `*`, or equals it if there is none. This suffices because the rest of
+the pattern has already been found further back in the name. Names that no rule
+matches cost nothing extra.
 
 That internal pipeline is useful to know, but the externally visible contract
 is simpler: a directory compile either yields a new immutable snapshot or the

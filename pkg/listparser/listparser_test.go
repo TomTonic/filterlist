@@ -61,6 +61,45 @@ func TestParseLineAdGuardDomain(t *testing.T) {
 	}
 }
 
+// TestParseLineStartAnchor verifies that users can block or allow a single name
+// without its subdomains, as the exceptions of the AdGuard DNS filter do.
+//
+// This test covers the pattern normalization of the listparser package.
+//
+// It asserts that only a single leading '|' in front of a literal character
+// anchors the rule at the beginning of the name.
+func TestParseLineStartAnchor(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		pattern  string
+		anchored bool
+	}{
+		{"anchors a name", "|example.com^", "example.com", true},
+		{"anchors a name with end anchor", "|example.com^|", "example.com", true},
+		{"anchors an exception", "@@|example.com^|", "example.com", true},
+		{"anchors a partial name", "|piwik.", "piwik.*", true},
+		{"anchors a rule with modifier", "|example.com^$important", "example.com", true},
+		{"does not anchor a domain", "||example.com^", "example.com", false},
+		{"does not anchor a domain with end anchor", "||example.com^|", "example.com", false},
+		{"does not anchor a plain name", "example.com", "example.com", false},
+		{"does not anchor a hosts entry", "0.0.0.0 example.com", "example.com", false},
+		{"does not anchor a leading wildcard", "|*.example.com^", "*.example.com", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rule, err := ParseLine(tt.input)
+			if err != nil {
+				t.Fatalf("ParseLine(%q) unexpected error: %v", tt.input, err)
+			}
+			if rule.Pattern != tt.pattern || rule.StartAnchored != tt.anchored {
+				t.Errorf("ParseLine(%q) = %q, anchored %v; want %q, %v",
+					tt.input, rule.Pattern, rule.StartAnchored, tt.pattern, tt.anchored)
+			}
+		})
+	}
+}
+
 // TestParseLinePartialNames verifies that users can import list rules that name
 // only part of a domain, as the AdGuard DNS filter contains them.
 //
