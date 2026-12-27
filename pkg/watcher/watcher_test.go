@@ -131,7 +131,7 @@ func TestStartAndStop(t *testing.T) {
 //
 // This test covers the compile summary of the watcher package.
 //
-// It asserts that a directory with a rejected list file is reported as partial
+// It asserts that a directory with an unreadable list file is reported as partial
 // instead of ready or empty, both with and without remaining valid rules.
 func TestCompileSummaryReportsPartialLoad(t *testing.T) {
 	tests := []struct {
@@ -148,9 +148,9 @@ func TestCompileSummaryReportsPartialLoad(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "good.txt"), []byte(tt.good), 0o600); err != nil {
 				t.Fatalf("WriteFile error: %v", err)
 			}
-			// A line above the parser's length limit rejects the whole file.
-			if err := os.WriteFile(filepath.Join(dir, "bad.txt"), []byte(strings.Repeat("a", 10_000)), 0o600); err != nil {
-				t.Fatalf("WriteFile error: %v", err)
+			// A link without target cannot be opened.
+			if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "bad.txt")); err != nil {
+				t.Fatalf("Symlink error: %v", err)
 			}
 
 			logger := &testLogger{}
@@ -269,6 +269,99 @@ func TestWatcherRecoversWhenDirectoryAppearsLater(t *testing.T) {
 	}
 
 	t.Fatal("expected watcher to recover and compile rules from late-created directory")
+}
+
+// TestWatcherNoticesChangeDuringInitialCompile verifies that a list which is
+// updated while the server starts takes effect without another change.
+//
+// This test covers the order of watching and compiling in the watcher package.
+//
+// It writes a list file from the first update callback, which runs before Start
+// returns, and asserts that a later snapshot contains its rule.
+func TestWatcherNoticesChangeDuringInitialCompile(t *testing.T) {
+	dir := t.TempDir()
+	loaded := make(chan struct{}, 1)
+	first := true
+	stop, err := Start(&Config{
+		DenylistDir: dir,
+		Debounce:    20 * time.Millisecond,
+		OnUpdate: func(_ Snapshot, dl Snapshot) {
+			if first {
+				first = false
+				if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("||new.example^\n"), 0o600); err != nil {
+					t.Errorf("WriteFile error: %v", err)
+				}
+			}
+			if dl.RuleCount == 1 {
+				select {
+				case loaded <- struct{}{}:
+				default:
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	t.Cleanup(func() {
+		if stopErr := stop(); stopErr != nil {
+			t.Errorf("stop error: %v", stopErr)
+		}
+	})
+	select {
+	case <-loaded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the file written during startup was not loaded")
+	}
+}
+
+// TestWatcherRecoversSharedDirectory verifies that users who keep both lists in one
+// directory get both of them back after the directory was missing.
+//
+// This test covers the retry logic of the watcher package.
+//
+// It lets a complete directory appear after the start and asserts that the
+// allowlist and the denylist are loaded.
+func TestWatcherRecoversSharedDirectory(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "lists")
+	loaded := make(chan struct{}, 1)
+	stop, err := Start(&Config{
+		AllowlistDir: dir,
+		DenylistDir:  dir,
+		Debounce:     20 * time.Millisecond,
+		OnUpdate: func(al Snapshot, dl Snapshot) {
+			if al.Matcher != nil && dl.Matcher != nil {
+				select {
+				case loaded <- struct{}{}:
+				default:
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	t.Cleanup(func() {
+		if stopErr := stop(); stopErr != nil {
+			t.Errorf("stop error: %v", stopErr)
+		}
+	})
+	prepared := filepath.Join(root, "prepared")
+	if err := os.Mkdir(prepared, 0o700); err != nil {
+		t.Fatalf("Mkdir error: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(prepared, "list.txt"), []byte("||ads.example^\n@@||ok.example^\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile error: %v", err)
+	}
+	if err := os.Rename(prepared, dir); err != nil {
+		t.Fatalf("Rename error: %v", err)
+	}
+	select {
+	case <-loaded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("not both lists were loaded")
+	}
 }
 
 // TestHotReload verifies that users see newly added denylist rules take effect

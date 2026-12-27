@@ -51,16 +51,14 @@ func TestConfigWarnings(t *testing.T) {
 			wantCount: 0,
 		},
 		{
-			name:      "warns on check_cname without denylist",
+			name:      "accepts default check_cname without denylist",
 			cfg:       Config{MaxStates: 1000, CheckCNAME: true, AllowlistDir: "/allow"},
-			wantCount: 1,
-			wantMatch: "no denylist_dir",
+			wantCount: 0,
 		},
 		{
-			name:      "warns on check_cname with deny_non_allowlisted",
+			name:      "accepts default check_cname with deny_non_allowlisted",
 			cfg:       Config{MaxStates: 1000, CheckCNAME: true, DenyNonAllowlisted: true, AllowlistDir: "/allow", DenylistDir: "/deny"},
-			wantCount: 1,
-			wantMatch: "check_cname has no effect",
+			wantCount: 0,
 		},
 		{
 			name:      "warns on check_ip without denylist",
@@ -73,11 +71,6 @@ func TestConfigWarnings(t *testing.T) {
 			cfg:       Config{MaxStates: 1000, CheckIP: true, DenyNonAllowlisted: true, AllowlistDir: "/allow", DenylistDir: "/deny"},
 			wantCount: 1,
 			wantMatch: "check_ip has no effect",
-		},
-		{
-			name:      "no check_cname warning with denylist",
-			cfg:       Config{MaxStates: 1000, CheckCNAME: true, DenylistDir: "/deny"},
-			wantCount: 0,
 		},
 		{
 			name:      "warns on both risky settings at once",
@@ -654,8 +647,8 @@ func TestParseConfigRejectsInvalidMatcherMode(t *testing.T) {
 }
 
 // TestParseConfigAnswerChecks verifies that operators can switch the checks of
-// CNAME targets and IP addresses on and off separately, and that both are off
-// unless they ask for them.
+// CNAME targets and IP addresses on and off separately, and that by default only
+// CNAME targets are checked, because many sites can share a denied address.
 //
 // This test covers the plugin Corefile parsing for the directives check_cname and
 // check_ip.
@@ -669,13 +662,13 @@ func TestParseConfigAnswerChecks(t *testing.T) {
 		wantIP    bool
 		wantErr   bool
 	}{
-		{"are off by default", "", false, false, false},
+		{"only check_cname is on by default", "", true, false, false},
 		{"check_cname is enabled by on", "check_cname on", true, false, false},
 		{"check_cname is disabled by off", "check_cname off", false, false, false},
 		{"check_cname rejects other values", "check_cname maybe", false, false, true},
 		{"check_cname rejects a missing value", "check_cname", false, false, true},
-		{"check_ip is enabled by on", "check_ip on", false, true, false},
-		{"check_ip is disabled by off", "check_ip off", false, false, false},
+		{"check_ip is enabled by on", "check_ip on", true, true, false},
+		{"check_ip is disabled by off", "check_ip off", true, false, false},
 		{"check_ip rejects other values", "check_ip maybe", false, false, true},
 		{"check_ip rejects a missing value", "check_ip", false, false, true},
 	}

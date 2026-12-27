@@ -5,8 +5,9 @@
 //   - Domain filters: "example.com", "||example.com^", "||sub.example.com^"
 //   - Exception rules: "@@||example.com^"
 //   - Wildcards: "||*.ads.example.com^", "ads*.example.com"
-//   - Start anchors: "|example.com^", which excludes subdomains
+//   - Start anchors: "|example.com^", "://example.com^", which exclude subdomains
 //   - Partial names: "||countly.", "||countly-", "-ads1.", ".example.com^", "-ads.example.com^"
+//   - Open ends: "||ads*", "||example.co*^", which any characters may follow
 //   - Hosts entries: "0.0.0.0 example.com", "127.0.0.1 example.com"
 //   - Regular expressions: "/^ads[0-9]+\./", unless they are too complex, cannot
 //     match a domain name or IP address, or use lookarounds, backreferences, or word boundaries
@@ -26,6 +27,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/netip"
 	"os"
@@ -38,7 +40,8 @@ import (
 )
 
 const (
-	// maxRuleLineBytes bounds one physical line read from list files.
+	// maxRuleLineBytes bounds one physical line read from list files. Longer lines
+	// are skipped. Domain rules are far shorter; only cosmetic rules get this long.
 	maxRuleLineBytes = 8192
 	// maxLinesPerFile bounds the total number of lines parsed from one list file.
 	// Large public lists (AdGuard DNS filter, oisd big) exceed 200,000 lines, so
@@ -48,6 +51,10 @@ const (
 	maxDNSNameLength = 253
 	// maxDNSLabelLength follows RFC host label length limits.
 	maxDNSLabelLength = 63
+	// minUnanchoredLength is the minimum length of a pattern without anchor. AdGuard
+	// rejects shorter ones, too: "a*" would match every name with a label that
+	// starts with "a".
+	minUnanchoredLength = 3
 	// maxRegexStates bounds the DFA states that one regular expression may need on
 	// its own. Rules in public lists need up to about 100; an expression such as
 	// "(a|b).{20}c" needs more than a million and would make the compile of the
@@ -147,46 +154,64 @@ func ParseFile(path string, logger Logger) (rules []Rule, err error) {
 		}
 	}()
 
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, maxRuleLineBytes), maxRuleLineBytes)
+	reader := bufio.NewReaderSize(f, maxRuleLineBytes)
 	lineNum := 0
 	skipped := make(map[skipReason]int)
 	badfilters := make(map[string]int)
-	for scanner.Scan() {
+	for {
+		line, tooLong, readErr := readLine(reader)
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return rules, fmt.Errorf("listparser: read %s: %w", cleanPath, readErr)
+		}
 		lineNum++
 		if lineNum > maxLinesPerFile {
 			return rules, fmt.Errorf("listparser: %s exceeds max line count (%d)", cleanPath, maxLinesPerFile)
 		}
-		line := scanner.Text()
-		rule, parseErr := ParseLine(line)
+		if lineNum == 1 {
+			line = strings.TrimPrefix(line, "\ufeff") // byte order mark
+		}
+		parsed, parseErr := parseLine(line)
+		if tooLong {
+			parsed, parseErr = nil, skipf(skipTooLong, "line exceeds %d bytes: %s", maxRuleLineBytes, truncate(line))
+		}
+		for _, rule := range parsed {
+			rule.Source = fmt.Sprintf("%s:%d", cleanPath, lineNum)
+			rule.List = cleanPath
+			rules = append(rules, rule)
+		}
 		if target, ok := badfilterTarget(parseErr); ok {
 			badfilters[target] = lineNum
 			continue
 		}
-		if parseErr != nil {
-			if !errors.Is(parseErr, errSkip) {
-				skipped[reasonOf(parseErr)]++
-				logger.Debugf("%s:%d: %v", cleanPath, lineNum, parseErr)
-			}
-			continue
+		if parseErr != nil && !errors.Is(parseErr, errSkip) {
+			skipped[reasonOf(parseErr)]++
+			logger.Debugf("%s:%d: %v", cleanPath, lineNum, parseErr)
 		}
-		rule.Source = fmt.Sprintf("%s:%d", cleanPath, lineNum)
-		rule.List = cleanPath
-		rules = append(rules, rule)
-		// Multi-domain hosts lines may contain additional domains after the first.
-		for _, extra := range extraHostsDomains(line, rule.IsAllow) {
-			extra.Source, extra.List = rule.Source, rule.List
-			rules = append(rules, extra)
-		}
-	}
-	if scanErr := scanner.Err(); scanErr != nil {
-		if errors.Is(scanErr, bufio.ErrTooLong) {
-			return rules, fmt.Errorf("listparser: read %s: line exceeds max length of %d bytes", cleanPath, maxRuleLineBytes)
-		}
-		return rules, fmt.Errorf("listparser: read %s: %w", cleanPath, scanErr)
 	}
 	logSkipped(logger, cleanPath, skipped)
 	return disableRules(rules, badfilters, cleanPath, logger), nil
+}
+
+// readLine reads the next line without its line ending. If the line does not fit
+// into the buffer of reader, tooLong is true and line contains only its beginning.
+// The error is io.EOF after the last line.
+func readLine(reader *bufio.Reader) (line string, tooLong bool, err error) {
+	part, more, err := reader.ReadLine()
+	if err != nil {
+		return "", false, err
+	}
+	line = string(part)
+	for more {
+		tooLong = true
+		if _, more, err = reader.ReadLine(); err != nil {
+			// The next call reports the error; the line itself is skipped anyway.
+			break
+		}
+	}
+	return line, tooLong, nil
 }
 
 // disableRules removes the rules of one file that its $badfilter rules name, given
@@ -221,6 +246,7 @@ const (
 	skipPath          skipReason = "path-based rule"
 	skipHostsIP       skipReason = "hosts entry with other address"
 	skipInvalidName   skipReason = "invalid domain name"
+	skipTooLong       skipReason = "line too long"
 	skipOther         skipReason = "other"
 )
 
@@ -299,49 +325,62 @@ var errSkip = errors.New("skip")
 // parsing succeeds. ParseLine returns errSkip for comments and blank lines and
 // returns a descriptive error for unsupported modifiers, path-based rules,
 // unsuitable regular expressions, invalid pattern characters, or $badfilter rules, which match nothing
-// themselves. Callers normally use ParseLine inside ParseFile
-// or fuzz and unit tests that exercise individual rule forms.
+// themselves. A hosts-style line can contain several names; ParseLine returns the
+// first valid one, while ParseFile uses all of them. Callers normally use ParseFile;
+// ParseLine is for tools and tests that exercise individual rule forms.
 func ParseLine(line string) (Rule, error) {
+	rules, err := parseLine(line)
+	if len(rules) > 0 {
+		return rules[0], nil
+	}
+	return Rule{}, err
+}
+
+// parseLine parses one line like ParseLine, but returns all rules of a hosts-style
+// line. It may return rules together with an error for the invalid names among them.
+func parseLine(line string) ([]Rule, error) {
 	line = strings.TrimSpace(line)
 
 	// Skip empty lines
 	if line == "" {
-		return Rule{}, errSkip
+		return nil, errSkip
 	}
 
 	// Skip comments: '!' prefix, '[Adblock' header, and '#' prefix (hosts-style comments).
 	// The '#' check must come before the non-network marker check because
 	// hosts-style comments like '# tracking ## info' contain '##' but are not rules.
 	if line[0] == '!' || line[0] == '#' || strings.HasPrefix(line, "[Adblock") {
-		return Rule{}, errSkip
+		return nil, errSkip
 	}
 
-	// Regular expressions may contain any of the markers checked below.
+	// Hosts-style lines may contain comments with any of the markers checked below.
+	if rules, err := parseHosts(line); !errors.Is(err, errNotHosts) {
+		return rules, err
+	}
+
+	var rule Rule
+	var err error
+	// Regular expressions may contain any of the markers, too.
 	if expr, modifiers, isAllow, ok := cutRegexRule(line); ok {
-		return parseRegexRule(expr, modifiers, isAllow)
+		rule, err = parseRegexRule(expr, modifiers, isAllow)
+	} else {
+		rule, err = parseNetworkRule(line)
 	}
+	if err != nil {
+		return nil, err
+	}
+	return []Rule{rule}, nil
+}
 
+// parseNetworkRule parses a rule in AdGuard or EasyList syntax, or a plain domain.
+func parseNetworkRule(line string) (Rule, error) {
 	if containsUnsupportedNonNetworkMarker(line) {
 		return Rule{}, skipf(skipNonNetwork, "unsupported non-network rule: %s", truncate(line))
 	}
+	line = cutDomainComment(line)
 
 	// Check for exception rule prefix
-	isAllow := false
-	work := line
-	if strings.HasPrefix(work, "@@") {
-		isAllow = true
-		work = work[2:]
-	}
-
-	// Try hosts-style first: "IP domain [domain...]"
-	if rule, err := tryParseHosts(work, isAllow); err == nil {
-		return rule, nil
-	} else if errors.Is(err, errSkip) {
-		return Rule{}, errSkip
-	} else if err != nil && !errors.Is(err, errNotHosts) {
-		return Rule{}, err
-	}
-	// err == errNotHosts means it's not a hosts line, fall through
+	work, isAllow := strings.CutPrefix(line, "@@")
 
 	// Strip AdGuard/EasyList modifiers ($...) — we ignore rules with
 	// non-domain modifiers but still try to extract the domain part.
@@ -378,6 +417,16 @@ func ParseLine(line string) (Rule, error) {
 		Important:     hasModifier(modifiers, "important"),
 		identity:      ruleIdentity(work, modifiers, isAllow),
 	}, nil
+}
+
+// cutDomainComment removes the comment from a line of a plain domain list, such as
+// "example.com # reason". Other rules do not allow comments at the end.
+func cutDomainComment(line string) string {
+	i := strings.IndexAny(line, " \t")
+	if i < 0 || !strings.HasPrefix(strings.TrimSpace(line[i:]), "#") || !isValidDNSName(line[:i]) {
+		return line
+	}
+	return line[:i]
 }
 
 // ruleIdentity builds the text by which a $badfilter rule names its target.
@@ -464,49 +513,62 @@ func parseRegexRule(expr, modifiers string, isAllow bool) (Rule, error) {
 // errNotHosts signals that a line is not in hosts-file format.
 var errNotHosts = errors.New("not hosts")
 
-// tryParseHosts attempts to parse a hosts-style line (e.g. "0.0.0.0 example.com").
-// Returns errNotHosts if the line is not hosts-style, errSkip for localhost entries.
-func tryParseHosts(line string, isAllow bool) (Rule, error) {
-	fields := strings.Fields(line)
-	if len(fields) < 2 {
-		return Rule{}, errNotHosts
+// parseHosts parses a hosts-style line (e.g. "0.0.0.0 example.com www.example.com # ads").
+// Returns errNotHosts if the line is not hosts-style, and errSkip if it contains only
+// localhost entries. Invalid names do not affect the other names of the line; the
+// first of them is returned as error together with the rules for the valid names.
+func parseHosts(line string) ([]Rule, error) {
+	line, isAllow := strings.CutPrefix(line, "@@")
+	i := strings.IndexAny(line, " \t")
+	if i < 0 {
+		return nil, errNotHosts
 	}
+	ip := line[:i]
+	if _, err := netip.ParseAddr(ip); err != nil {
+		return nil, errNotHosts
+	}
+	names, _, _ := strings.Cut(line[i:], "#")
 
-	ip := fields[0]
-	if !isHostsIP(ip) {
-		if _, err := netip.ParseAddr(ip); err != nil {
-			return Rule{}, errNotHosts
+	var rules []Rule
+	var firstErr error
+	for _, name := range strings.Fields(names) {
+		name = strings.TrimSuffix(strings.ToLower(name), ".")
+		// Many lists contain the entry "0.0.0.0 0.0.0.0", which blocks nothing.
+		if isLocalhostName(name) || name == ip {
+			continue
 		}
 		// Hosts files assign multicast and broadcast addresses to local names.
-		if isLocalhostName(strings.ToLower(fields[1])) {
-			return Rule{}, errSkip
+		if !isHostsIP(ip) {
+			return nil, skipf(skipHostsIP, "hosts entry does not block, address is %s: %s", ip, truncate(line))
 		}
-		return Rule{}, skipf(skipHostsIP, "hosts entry does not block, address is %s: %s", ip, truncate(line))
-	}
-
-	// Take the first domain (additional domains on the same line are
-	// handled by extraHostsDomains at the ParseFile level).
-	domain := strings.ToLower(fields[1])
-
-	// Convert internationalized domain names (IDN) to Punycode.
-	if needsIDNConversion(domain) {
-		ascii, err := toASCII(domain)
+		domain, err := hostsDomain(name)
 		if err != nil {
-			return Rule{}, skipf(skipInvalidName, "invalid hosts domain %q: IDNA conversion failed", domain)
+			firstErr = cmp.Or(firstErr, err)
+			continue
+		}
+		rules = append(rules, Rule{Pattern: domain, IsAllow: isAllow})
+	}
+	if len(rules) == 0 && firstErr == nil {
+		return nil, errSkip
+	}
+	return rules, firstErr
+}
+
+// hostsDomain validates a name of a hosts-style line and converts it to Punycode if
+// it is internationalized.
+func hostsDomain(name string) (string, error) {
+	domain := name
+	if needsIDNConversion(name) {
+		ascii, err := toASCII(name)
+		if err != nil {
+			return "", skipf(skipInvalidName, "invalid hosts domain %q: IDNA conversion failed", name)
 		}
 		domain = ascii
 	}
-
-	// Skip localhost entries
-	if isLocalhostName(domain) {
-		return Rule{}, errSkip
-	}
-
 	if !isValidDNSName(domain) {
-		return Rule{}, skipf(skipInvalidName, "invalid hosts domain %q: does not follow DNS host label rules", domain)
+		return "", skipf(skipInvalidName, "invalid hosts domain %q: does not follow DNS host label rules", name)
 	}
-
-	return Rule{Pattern: domain, IsAllow: isAllow}, nil
+	return domain, nil
 }
 
 // isHostsIP returns true if s looks like a common hosts-file IP address.
@@ -526,40 +588,6 @@ func isLocalhostName(domain string) bool {
 	return false
 }
 
-// extraHostsDomains extracts additional domains (index 2+) from a multi-domain
-// hosts-style line. It returns nil when the line is not a hosts entry or has only
-// one domain. ParseFile calls this after ParseLine to emit all domains.
-func extraHostsDomains(line string, isAllow bool) []Rule {
-	work := strings.TrimPrefix(strings.TrimSpace(line), "@@")
-	fields := strings.Fields(work)
-	if len(fields) <= 2 || !isHostsIP(fields[0]) {
-		return nil
-	}
-
-	var extra []Rule
-	for _, field := range fields[2:] {
-		if strings.HasPrefix(field, "#") {
-			break
-		}
-		domain := strings.ToLower(field)
-		if needsIDNConversion(domain) {
-			ascii, err := toASCII(domain)
-			if err != nil {
-				continue
-			}
-			domain = ascii
-		}
-		if isLocalhostName(domain) {
-			continue
-		}
-		if !isValidDNSName(domain) {
-			continue
-		}
-		extra = append(extra, Rule{Pattern: domain, IsAllow: isAllow})
-	}
-	return extra
-}
-
 // parseAdGuardPattern converts an AdGuard/EasyList pattern string into a
 // canonical domain pattern and reports whether a single '|' anchors it at the
 // beginning of the name. Returns an error for unsupported constructs.
@@ -575,9 +603,9 @@ func parseAdGuardPattern(s string) (pattern string, startAnchored bool, err erro
 		s = s[2:]
 	}
 
-	// "://" anchors the host after any scheme, which DNS queries do not have.
+	// "://" is followed by the beginning of the host, so subdomains do not match.
 	if rest, ok := strings.CutPrefix(s, "://"); ok {
-		hasAnchor = true
+		hasStartAnchor = true
 		s = rest
 	}
 
@@ -587,18 +615,7 @@ func parseAdGuardPattern(s string) (pattern string, startAnchored bool, err erro
 		s = s[1:]
 	}
 
-	// Strip trailing ^ (separator) and | (end anchor)
-	body := strings.TrimRight(s, "^|")
-	openEnd := len(body) == len(s)
-	s = body
-
-	// Strip leading/trailing wildcards that are purely cosmetic trailing wildcards
-	s = strings.TrimRight(s, "*")
-	if len(s) < len(body) {
-		openEnd = true
-	}
-	// Strip leading * only if preceded by nothing (bare leading wildcard is kept)
-	// We keep leading * because it means "match any subdomain prefix"
+	s, end := cutEnd(s)
 
 	if s == "" {
 		return "", false, errors.New("empty pattern after stripping anchors")
@@ -607,7 +624,7 @@ func parseAdGuardPattern(s string) (pattern string, startAnchored bool, err erro
 	s = strings.ToLower(s)
 
 	// IPv6 addresses would be taken for paths below. IPv4 addresses look like names.
-	if addr, ok := parseIPv6(s); ok && len(s) == len(body) {
+	if addr, ok := parseIPv6(s); ok && end != endWildcard {
 		return addr, hasStartAnchor && !hasAnchor, nil
 	}
 
@@ -634,10 +651,14 @@ func parseAdGuardPattern(s string) (pattern string, startAnchored bool, err erro
 		}
 	}
 
-	expanded := expandPartialName(s, hasAnchor || hasStartAnchor, openEnd)
-	if !hasAnchor && !strings.ContainsAny(s, "*.") && !strings.HasSuffix(expanded, "*") {
+	expanded := expandPartialName(s, hasAnchor || hasStartAnchor, end)
+	if !hasAnchor && !hasStartAnchor && !strings.ContainsAny(s, "*.") && !strings.HasSuffix(expanded, "*") {
 		// Single label without anchor — not useful as a domain filter
 		return "", false, skipf(skipInvalidName, "single label without anchor not supported: %s", s)
+	}
+
+	if !hasAnchor && !hasStartAnchor && len(expanded) < minUnanchoredLength {
+		return "", false, skipf(skipInvalidName, "pattern matches too many names: %s", expanded)
 	}
 
 	s = expanded
@@ -647,6 +668,30 @@ func parseAdGuardPattern(s string) (pattern string, startAnchored bool, err erro
 
 	// A leading '*' matches any beginning, which makes the anchor meaningless.
 	return s, hasStartAnchor && !hasAnchor && s[0] != '*', nil
+}
+
+// patternEnd describes what may follow the text of a rule.
+type patternEnd int
+
+const (
+	endMissing  patternEnd = iota // no marker: "||example.com"
+	endClosed                     // the name ends: "||example.com^"
+	endWildcard                   // anything: "||example.co*"
+)
+
+// cutEnd removes the markers at the end of a rule and reports their meaning. The
+// first one decides: "^*" still requires that the name ends, because a separator
+// cannot occur within it, and "*^" allows any characters before that.
+func cutEnd(s string) (string, patternEnd) {
+	body := strings.TrimRight(s, "^|*")
+	switch {
+	case len(body) == len(s):
+		return body, endMissing
+	case s[len(body)] == '*':
+		return body, endWildcard
+	default:
+		return body, endClosed
+	}
 }
 
 // parseIPv6 returns the canonical text of an IPv6 address, which may be enclosed
@@ -673,20 +718,24 @@ func parseIPv6(s string) (canonical string, ok bool) {
 //     "||countly." becomes "countly.*".
 //   - A trailing hyphen without end marker is followed by the rest of the
 //     label: "||countly-" becomes "countly-*".
+//   - A trailing wildcard, which the caller has cut off, is restored.
+//
+// Without any end marker, "||example.com" is treated like "||example.com^". Read
+// literally, it would also block example.com.au, which is hardly ever intended.
 //
 // An unanchored "example.com." or "example-" stays unchanged and is rejected
 // later: the former is more likely a fully qualified name than a rule for names
 // containing it, and the latter is treated alike.
 // Patterns without a letter or digit also stay unchanged, because they would
 // match nearly every name.
-func expandPartialName(s string, anchored, openEnd bool) string {
+func expandPartialName(s string, anchored bool, end patternEnd) string {
 	if !strings.ContainsFunc(s, func(r rune) bool { return isDNSChar(r) && !strings.ContainsRune(".-_", r) }) {
 		return s
 	}
 
 	startsInside := !anchored && (s[0] == '.' || s[0] == '-')
-	endsInside := openEnd && (s[len(s)-1] == '.' || s[len(s)-1] == '-')
-	if endsInside && (anchored || startsInside || s[0] == '*') {
+	endsInside := end == endMissing && (s[len(s)-1] == '.' || s[len(s)-1] == '-')
+	if end == endWildcard || endsInside && (anchored || startsInside || s[0] == '*') {
 		s += "*"
 	}
 	if startsInside {

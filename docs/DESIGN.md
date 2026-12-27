@@ -349,7 +349,8 @@ fsnotify event -> debounce -> load/parse -> rule selection -> compile -> atomic 
 ```
 
 Events for files inside a watched directory only start the debounced rebuild.
-The watch counts as lost when the directory itself is removed, renamed, or
+The directories are watched before the first compile, so changes during startup are
+not missed. The watch counts as lost when the directory itself is removed, renamed, or
 replaced; it is then retried periodically and followed by a rebuild. A periodic
 identity check of the directory complements the events, because the kernel delays
 the delete event while another process holds the directory open.
@@ -382,20 +383,23 @@ The request path is intentionally short:
 7. otherwise match against the active denylist matcher;
 8. if matched, synthesize the configured blocked response;
 9. otherwise forward unchanged to the next plugin;
-10. if `check_cname` or `check_ip` is enabled, check the answer of the next plugin.
+10. if `check_cname` (default) or `check_ip` is enabled, check the answer of the
+    next plugin.
 
 ### Answer Check
 
 For step 10, the next plugin gets a `dns.ResponseWriter` that inspects the answer
 section and replaces the answer if it contains a denied CNAME target
-(`check_cname`) or IP address (`check_ip`). Without both directives, the writer is
-passed on unchanged.
+(`check_cname`, on by default) or IP address (`check_ip`, off by default, because
+many sites can share an address). If both are off, the writer is passed on unchanged.
 
 - Only the denylist decides. Targets and addresses on the allowlist are exempt,
   and the RFC check does not apply to targets. Queries for allowlisted names are
   not checked.
-- `Matcher.MatchTarget` also applies the exceptions for the queried name to the
-  target, within the same list. Without this, 39 of the 117 excluded names of the
+- What is allowed for a name also applies to everything behind it in the CNAME chain,
+  because a client that queries this name directly gets the same answer. This holds
+  for the allowlist and, within the same list, for exceptions.
+- `Matcher.MatchTarget` applies these exceptions. Without this, 39 of the 117 excluded names of the
   AdGuard DNS filter that had a CNAME record on 2026-12-27 would be blocked again.
 - The original answer is not modified, because the `cache` plugin may hold it.
   If `filterlist` runs before `cache`, cached answers are checked as well, so
@@ -405,8 +409,6 @@ passed on unchanged.
 - Addresses come from `A` and `AAAA` records and from the hints in `HTTPS` and
   `SVCB` records, because clients may connect to a hint without another query.
   Targets of `HTTPS` and `SVCB` records are not checked.
-- Exceptions and allowlist entries for the owner of an address record also apply to
-  its address. The owner differs from the queried name at the end of a CNAME chain.
 - One denied address blocks the whole answer. Removing only this address would
   need changes to a possibly signed record set.
 
@@ -460,7 +462,7 @@ This is why the snapshot contains more than just the matcher pointer.
 | parser max states per regular expression | `2000` | Skips single expressions that would dominate the DFA |
 | `compile_timeout` | `30s` | Bounds per-directory compile time |
 | `debounce` | `300ms` | Coalesces bursts of file changes |
-| parser max line length | `8192` bytes | Bounds per-line parse memory and rejects oversized lines |
+| parser max line length | `8192` bytes | Bounds per-line parse memory; longer lines are skipped |
 | parser max lines per file | `2000000` | Bounds per-file parse workload and rejects oversized files |
 
 These limits are operational safeguards. They are not intended to make every

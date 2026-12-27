@@ -82,7 +82,7 @@ With `--verbose`, it also prints each skipped or disabled rule with its line num
 - All list files directly in `allowlist_dir` and `denylist_dir` are loaded. Subdirectories are ignored.
 - Files need the extension `.txt`, `.list`, `.hosts`, `.conf`, or `.block`, or no extension at all.
 - `filterlist` does not download lists. To update a list, write the new version to a temporary file in the same directory and rename it over the old one. This avoids loading a half-written file. A temporary name such as `.list.tmp` is ignored because of its extension. [websyncd](https://github.com/TomTonic/websyncd) can do the download and the replacement for you.
-- A file with more than 2,000,000 lines or with a line longer than 8192 bytes is rejected as a whole.
+- A file with more than 2,000,000 lines is rejected as a whole. Lines longer than 8192 bytes are skipped.
 
 The `@@` prefix marks exception rules. Which rules of a file are used depends on the directory:
 
@@ -110,12 +110,15 @@ Each list speaks only for itself: an `@@` rule in a denylist file cancels blocki
 | `-ads.example.com^` | `x-ads.example.com` | `ads.example.com` |
 | `\|\|countly.` | `countly.com`, `x.countly.co.uk` | `mycountly.com` |
 | `\|\|countly-` | `countly-x.example.com` | `countly.com` |
+| `\|\|count*` | `counter.com`, `x.count.example.com` | `mycount.com` |
 | `-ads1.` | `x-ads1.com` | `ads1.com` |
 | `-ad123-` | `x-ad123-y.com` | `x-ad123.com` |
 
 - `*` matches any number of characters, including dots and underscores.
 - Names may contain underscores, as in `||_dns-sd._udp.home.arpa^`, and international characters, as in `||münchen.example^`.
-- `://example.com^` is treated like `||example.com^`.
+- `://example.com^` is treated like `|example.com^`.
+- `||example.com` without `^` is treated like `||example.com^`. It does not match `example.com.au`, which AdGuard would block as well.
+- In hosts files and plain domain lists, `#` starts a comment, also at the end of a line.
 - `$important` gives a rule precedence within its denylist file, see [Filter Lists](#filter-lists).
 - These modifiers are accepted but have no effect: `$document`, `$all`, `$popup`, `$match-case`, `$first-party` (`$1p`), and `$third-party` (`$3p`).
 
@@ -185,7 +188,7 @@ At least one of `allowlist_dir` and `denylist_dir` is required. All other direct
 | `denylist_dir DIR` | – | Directory with denylist files |
 | `invert_allowlist` | not set | Use `\|\|domain^` instead of `@@\|\|domain^` in allowlist files |
 | `deny_non_allowlisted on\|off` | `off` | Block every name that is not on the allowlist |
-| `check_cname on\|off` | `off` | Also block names whose answer is an alias (CNAME) of a name on the denylist |
+| `check_cname on\|off` | `on` | Also block names whose answer is an alias (CNAME) of a name on the denylist |
 | `check_ip on\|off` | `off` | Also block names whose answer contains an IP address on the denylist |
 | `disable_RFC_checks on\|off` | `off` | Do not check query names against RFC 1035 and IDNA rules |
 | `strict_rfc_names on\|off` | `off` | Also block all names with underscores |
@@ -196,11 +199,11 @@ By default, the name check accepts one underscore at the start of a label, as in
 
 #### Aliases of blocked names
 
-Some trackers hide behind a name of the visited site: `metrics.shop.example` is not on any list, but its CNAME record points to `shop.tracker.example`, which is. With `check_cname on`, `filterlist` checks the CNAME records of each answer and blocks the query if one of them points to a name on the denylist.
+Some trackers hide behind a name of the visited site: `metrics.shop.example` is not on any list, but its CNAME record points to `shop.tracker.example`, which is. `filterlist` therefore checks the CNAME records of each answer and blocks the query if one of them points to a name on the denylist. `check_cname off` disables this.
 
 - The query is sent to the next plugin first, so the upstream server sees it even if the answer is blocked.
-- Names on the allowlist are never checked. If a CNAME target is on the allowlist, it is skipped.
-- An `@@` rule for the queried name also applies to its CNAME targets, but only against rules of the same denylist file.
+- Names on the allowlist are never checked. If a CNAME target is on the allowlist, everything that it leads to is allowed as well, as if a client queried it directly.
+- An `@@` rule for a name also applies to everything that the name leads to, but only against rules of the same denylist file.
 - The upstream server must return the CNAME records. Some routers and VPN resolvers remove them, and the check then has no effect.
 
 #### Denied IP addresses
@@ -246,7 +249,7 @@ If a compile fails, the previous rules stay active. At startup, there are no pre
 3. With `deny_non_allowlisted on`, all other names are **blocked**.
 4. Names that violate RFC 1035 or IDNA rules are **blocked**, unless `disable_RFC_checks` is `on`.
 5. Names on the denylist are **blocked**.
-6. All other names are **forwarded**. With `check_cname on`, the answer is **blocked** if a CNAME record in it points to a name on the denylist, and with `check_ip on` if it contains an IP address on the denylist.
+6. All other names are **forwarded**. The answer is **blocked** if a CNAME record in it points to a name on the denylist, unless `check_cname` is `off`, and with `check_ip on` also if it contains an IP address on the denylist.
 
 "Forwarded" means that the next plugin in the chain handles the query.
 

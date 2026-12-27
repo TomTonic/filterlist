@@ -105,6 +105,7 @@ func parseConfig(c *caddy.Controller) (Config, error) {
 		MaxStates:      200000,
 		CompileTimeout: 30 * time.Second,
 		MatcherMode:    matcher.ModeHybrid,
+		CheckCNAME:     true,
 	}
 
 	for c.Next() {
@@ -139,16 +140,12 @@ func configWarnings(cfg *Config) []string {
 		warnings = append(warnings, "filterlist configured with deny_non_allowlisted but no allowlist_dir; every query will be blocked")
 	}
 
-	for _, check := range []struct {
-		directive string
-		enabled   bool
-	}{{"check_cname", cfg.CheckCNAME}, {"check_ip", cfg.CheckIP}} {
-		if check.enabled && cfg.DenylistDir == "" {
-			warnings = append(warnings, fmt.Sprintf("filterlist configured with %s but no denylist_dir; it has no effect", check.directive))
-		}
-		if check.enabled && cfg.DenyNonAllowlisted {
-			warnings = append(warnings, fmt.Sprintf("filterlist configured with %s and deny_non_allowlisted; %[1]s has no effect, because only allowlisted names are forwarded", check.directive))
-		}
+	// No warnings for check_cname, because it is enabled by default.
+	if cfg.CheckIP && cfg.DenylistDir == "" {
+		warnings = append(warnings, "filterlist configured with check_ip but no denylist_dir; it has no effect")
+	}
+	if cfg.CheckIP && cfg.DenyNonAllowlisted {
+		warnings = append(warnings, "filterlist configured with check_ip and deny_non_allowlisted; check_ip has no effect, because only allowlisted names are forwarded")
 	}
 
 	return warnings

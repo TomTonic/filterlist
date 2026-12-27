@@ -259,26 +259,27 @@ want the strictest possible validation, two switches are available:
 Leave `disable_RFC_checks` unset (or set it to `off`) to keep the check active,
 and leave `strict_rfc_names` unset (or `off`) to keep accepting DNS-SD names.
 
-## Block Aliases of Blocked Names
+## Aliases of Blocked Names (default: blocked)
 
-Enable `check_cname on` to block names that are not on the denylist themselves,
+By default, the plugin also blocks names that are not on the denylist themselves,
 but whose CNAME record points to a name that is. This stops trackers that hide
-behind a name of the visited site.
+behind a name of the visited site. To check only the queried name, use
+`check_cname off`:
 
 ```txt
 . {
     filterlist {
         allowlist_dir /etc/coredns/allowlist.d
         denylist_dir /etc/coredns/denylist.d
-        check_cname on
+        check_cname off
     }
     cache
     forward . 8.8.8.8
 }
 ```
 
-If a site no longer works, set `log_queries` to find the alias, and add the
-queried name or the CNAME target to the allowlist:
+If only one site does not work, keep the check, set `log_queries` to find the
+alias, and add the queried name or the CNAME target to the allowlist:
 
 ```text
 denylist match name=metrics.shop.example cname=shop.tracker.example rule=ads.txt:42 (tracker.example)
