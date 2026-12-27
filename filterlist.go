@@ -63,7 +63,7 @@ type ActionConfig struct {
 // is true, since the whole RFC validation step is then skipped.
 //
 // CheckCNAME also blocks names whose answer contains a CNAME record that points
-// to a name on the denylist. It is false by default.
+// to a name on the denylist. The zero value is false, but parseConfig enables it.
 //
 // CheckIP also blocks names whose answer contains an IP address on the denylist. It
 // is false by default.

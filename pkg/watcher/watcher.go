@@ -157,6 +157,22 @@ func Start(cfg *Config) (stop func() error, err error) {
 		watchPendingError: make(map[string]bool, 2),
 	}
 
+	// Set up fsnotify
+	fsw, err := fsnotify.NewWatcher()
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("watcher: create fsnotify: %w", err)
+	}
+	w.fsw = fsw
+
+	// Watch directories (non-fatal if missing). Missing paths are retried in
+	// the event loop so hot-reload recovers when directories appear later.
+	// This precedes the initial compile, which can take seconds, so that files
+	// changed in the meantime cause a rebuild.
+	for _, dir := range w.watchTargets {
+		w.tryAddWatch(dir)
+	}
+
 	// Initial compile
 	alSnapshot, alReport := w.compileDir(cfg.AllowlistDir, "allowlist")
 	if alReport.Err != nil && cfg.OnError != nil {
@@ -170,20 +186,6 @@ func Start(cfg *Config) (stop func() error, err error) {
 	w.lastDL = dlSnapshot
 	if cfg.OnUpdate != nil {
 		cfg.OnUpdate(alSnapshot, dlSnapshot)
-	}
-
-	// Set up fsnotify
-	fsw, err := fsnotify.NewWatcher()
-	if err != nil {
-		cancel()
-		return nil, fmt.Errorf("watcher: create fsnotify: %w", err)
-	}
-	w.fsw = fsw
-
-	// Watch directories (non-fatal if missing). Missing paths are retried in
-	// the event loop so hot-reload recovers when directories appear later.
-	for _, dir := range w.watchTargets {
-		w.tryAddWatch(dir)
 	}
 
 	w.wg.Add(1)
@@ -364,11 +366,11 @@ func (w *dirWatcher) tryAddWatch(dir string) {
 			if w.ctx.Err() != nil {
 				return
 			}
-			if filepath.Clean(w.cfg.AllowlistDir) == clean {
+			// Both lists may use the same directory.
+			if w.cfg.AllowlistDir != "" && filepath.Clean(w.cfg.AllowlistDir) == clean {
 				w.rebuild("allowlist")
-				return
 			}
-			if filepath.Clean(w.cfg.DenylistDir) == clean {
+			if w.cfg.DenylistDir != "" && filepath.Clean(w.cfg.DenylistDir) == clean {
 				w.rebuild("denylist")
 			}
 		}()

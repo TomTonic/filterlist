@@ -1,7 +1,6 @@
 package blockloader
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -86,18 +85,18 @@ func TestLoadDirectoryMissing(t *testing.T) {
 // TestLoadDirectoryResultReportsFailedFiles verifies that operators can tell an
 // incomplete block list load from a complete one.
 //
-// This test covers the blockloader package handling of rejected list files.
+// This test covers the blockloader package handling of unreadable list files.
 //
-// It asserts that a file violating a parser limit is counted as failed while
+// It asserts that a file that cannot be read is counted as failed while
 // the rules of the remaining file are still returned.
 func TestLoadDirectoryResultReportsFailedFiles(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "good.txt"), []byte("||ads.example.com^\n"), 0o600); err != nil {
 		t.Fatalf("WriteFile error: %v", err)
 	}
-	// One line above the 8192 byte limit makes the parser reject the file.
-	if err := os.WriteFile(filepath.Join(dir, "bad.txt"), bytes.Repeat([]byte("a"), 10_000), 0o600); err != nil {
-		t.Fatalf("WriteFile error: %v", err)
+	// A link without target cannot be opened.
+	if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "bad.txt")); err != nil {
+		t.Fatalf("Symlink error: %v", err)
 	}
 
 	result, err := LoadDirectoryResult(dir, nil)

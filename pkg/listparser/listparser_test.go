@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -79,6 +80,8 @@ func TestParseLineStartAnchor(t *testing.T) {
 		{"anchors a name with end anchor", "|example.com^|", "example.com", true},
 		{"anchors an exception", "@@|example.com^|", "example.com", true},
 		{"anchors a partial name", "|piwik.", "piwik.*", true},
+		{"anchors a single label", "|router^", "router", true},
+		{"anchors a name with open end", "|ads*^", "ads*", true},
 		{"anchors a rule with modifier", "|example.com^$important", "example.com", true},
 		{"does not anchor a domain", "||example.com^", "example.com", false},
 		{"does not anchor a domain with end anchor", "||example.com^|", "example.com", false},
@@ -117,6 +120,11 @@ func TestParseLinePartialNames(t *testing.T) {
 		{"opens the end after a start anchor", "|countly.", "countly.*"},
 		{"keeps modifiers working", "||countly.$third-party", "countly.*"},
 		{"keeps a trailing wildcard before the end marker", "||aan.amazon.*^", "aan.amazon.*"},
+		{"keeps a trailing wildcard after a letter", "||buzzer.xhamster*", "buzzer.xhamster*"},
+		{"keeps a trailing wildcard after a digit before the end marker", "||ads1*^", "ads1*"},
+		{"keeps a trailing wildcard without anchor", "ads*", "ads*"},
+		{"ignores a wildcard after the end marker", "||example.com^*", "example.com"},
+		{"rejects an unanchored wildcard rule that is too short", "a*", ""},
 		{"keeps inner wildcards", "||sax*.sina.", "sax*.sina.*"},
 		{"opens the start before a dot", ".bbelements.com^", "*.bbelements.com"},
 		{"opens the start before a hyphen", "-telemetry.live.com^", "*-telemetry.live.com"},
@@ -374,17 +382,20 @@ func TestParseLineRegexRule(t *testing.T) {
 // It asserts that such rules become ordinary host rules.
 func TestParseLineSchemeAnchor(t *testing.T) {
 	tests := []struct {
-		line    string
-		pattern string
+		line     string
+		pattern  string
+		anchored bool
 	}{
-		{"://mine.torrent.pw^", "mine.torrent.pw"},
-		{"://*.a-akamaihd.com^", "*.a-akamaihd.com"},
-		{"@@://good.example.com^", "good.example.com"},
+		{"://mine.torrent.pw^", "mine.torrent.pw", true},
+		{"://sportframe*.co^", "sportframe*.co", true},
+		{"://*.a-akamaihd.com^", "*.a-akamaihd.com", false},
+		{"@@://good.example.com^", "good.example.com", true},
 	}
 	for _, tt := range tests {
 		rule, err := ParseLine(tt.line)
-		if err != nil || rule.Pattern != tt.pattern {
-			t.Errorf("ParseLine(%q) = %q, %v; want %q", tt.line, rule.Pattern, err, tt.pattern)
+		if err != nil || rule.Pattern != tt.pattern || rule.StartAnchored != tt.anchored {
+			t.Errorf("ParseLine(%q) = %q, anchored %v, %v; want %q, %v",
+				tt.line, rule.Pattern, rule.StartAnchored, err, tt.pattern, tt.anchored)
 		}
 	}
 }
@@ -1025,28 +1036,84 @@ func TestParseLineHostsInvalidDomainReturnsError(t *testing.T) {
 	}
 }
 
-// TestParseFileRejectsOverlongLine verifies that users get a hard validation
-// error when list files exceed the configured per-line length budget.
+// TestParseFileSkipsOverlongLine verifies that one very long line, such as a
+// cosmetic rule for hundreds of sites, does not cost users the whole list.
 //
-// This test covers ParseFile physical line length limits in the listparser
-// package.
+// This test covers the line length limit of ParseFile in the listparser package.
 //
-// It asserts that ParseFile fails with a line-length message for oversized
-// lines.
-func TestParseFileRejectsOverlongLine(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "long.txt")
-	line := strings.Repeat("a", maxRuleLineBytes+1)
-	if err := os.WriteFile(path, []byte(line+"\n"), 0o600); err != nil {
+// It asserts that only the lines above the limit are skipped and counted, that
+// the rules around them keep their line numbers, and that this also works for the
+// last line of a file.
+func TestParseFileSkipsOverlongLine(t *testing.T) {
+	long := strings.Repeat("a", 3*maxRuleLineBytes) + "##.ad"
+	path := filepath.Join(t.TempDir(), "long.txt")
+	if err := os.WriteFile(path, []byte("||a.example^\r\n"+long+"\n||b.example^\n"+long), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	_, err := ParseFile(path, nil)
-	if err == nil {
-		t.Fatal("expected ParseFile error for overlong line")
+	var warnings []string
+	logger := &testLogger{warnFunc: func(format string, args ...interface{}) {
+		warnings = append(warnings, fmt.Sprintf(format, args...))
+	}}
+	rules, err := ParseFile(path, logger)
+	if err != nil {
+		t.Fatalf("ParseFile error: %v", err)
 	}
-	if !strings.Contains(err.Error(), "line exceeds max length") {
-		t.Fatalf("error = %v, want line length message", err)
+	if len(rules) != 2 || rules[0].Pattern != "a.example" || rules[1].Source != path+":3" {
+		t.Errorf("got %v, want the rules in lines 1 and 3", rules)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "line too long: 2") {
+		t.Errorf("warnings = %q, want one that counts 2 long lines", warnings)
+	}
+}
+
+// TestParseFileReadsPlainLists verifies that users can load hosts files and domain
+// lists as they are found in practice, with all their domains.
+//
+// This test covers the hosts and plain domain formats of ParseFile in the
+// listparser package.
+//
+// It asserts the domains that each line yields. Comments, a byte order mark, and
+// single unusable names must not hide the other names of a line.
+func TestParseFileReadsPlainLists(t *testing.T) {
+	tests := []struct {
+		name  string
+		lines string
+		want  []string
+	}{
+		{"keeps names after localhost", "127.0.0.1 localhost ads.example", []string{"ads.example"}},
+		{"keeps names around an invalid one", "0.0.0.0 a.example inv!alid b.example", []string{"a.example", "b.example"}},
+		{"keeps names after an invalid one", "0.0.0.0 inv!alid b.example", []string{"b.example"}},
+		{"ignores comment without space", "0.0.0.0 ads.example#note", []string{"ads.example"}},
+		{"ignores comment that looks like a cosmetic rule", "0.0.0.0 ads.example ## note", []string{"ads.example"}},
+		{"accepts fully qualified names", "0.0.0.0 ads.example.", []string{"ads.example"}},
+		{"accepts tabs", "0.0.0.0\tads.example\t# note", []string{"ads.example"}},
+		{"ignores the unspecified address itself", "0.0.0.0 0.0.0.0", nil},
+		{"ignores entries with other addresses", "192.0.2.1 a.example b.example", nil},
+		{"ignores line without names", "0.0.0.0 # nothing", nil},
+		{"ignores byte order mark", "\ufeff||ads.example^", []string{"ads.example"}},
+		{"ignores byte order mark in hosts file", "\ufeff0.0.0.0 ads.example", []string{"ads.example"}},
+		{"ignores comment after domain", "ads.example # note\nx.example\t#note", []string{"ads.example", "x.example"}},
+		{"skips cosmetic rule with space", "shop.example #@#.ad", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "list.txt")
+			if err := os.WriteFile(path, []byte(tt.lines+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rules, err := ParseFile(path, nil)
+			if err != nil {
+				t.Fatalf("ParseFile error: %v", err)
+			}
+			var got []string
+			for _, rule := range rules {
+				got = append(got, rule.Pattern)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

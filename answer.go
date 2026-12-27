@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/TomTonic/filterlist/pkg/metrics"
@@ -65,7 +66,7 @@ func (c *answerChecker) check(res *dns.Msg) (found finding, denied bool) {
 				continue
 			}
 			target := normalizeName(cname.Target)
-			if ruleIDs, denied := c.deniedTarget(target); denied {
+			if ruleIDs, denied := c.deniedTarget(target, res.Answer); denied {
 				return finding{metrics.ResultBlockedCNAME, "cname=" + target, ruleIDs}, true
 			}
 			continue
@@ -78,7 +79,7 @@ func (c *answerChecker) check(res *dns.Msg) (found finding, denied bool) {
 			if !ok {
 				continue
 			}
-			if ruleIDs, denied := c.deniedAddr(addr.Unmap(), rr.Header().Name); denied {
+			if ruleIDs, denied := c.deniedAddr(addr.Unmap(), rr.Header().Name, res.Answer); denied {
 				return finding{metrics.ResultBlockedIP, "ip=" + addr.Unmap().String(), ruleIDs}, true
 			}
 		}
@@ -87,37 +88,63 @@ func (c *answerChecker) check(res *dns.Msg) (found finding, denied bool) {
 }
 
 // deniedTarget reports whether the denylist blocks a CNAME target, with the
-// matching rules. Targets on the allowlist are exempt.
-func (c *answerChecker) deniedTarget(target string) (ruleIDs []uint32, denied bool) {
-	denied, ruleIDs = c.denylist.matcher.MatchTarget(target, c.name)
-	if denied {
-		if allowed, _ := c.plugin.loadAllowlist().matcher.Match(target); allowed {
-			return nil, false
-		}
+// matching rules.
+func (c *answerChecker) deniedTarget(target string, answer []dns.RR) (ruleIDs []uint32, denied bool) {
+	// Most targets match no rule, so look at the path only if one does.
+	if denied, _ = c.denylist.matcher.Match(target); !denied {
+		return nil, false
 	}
-	return ruleIDs, denied
+	path := c.pathTo(target, answer)
+	denied, ruleIDs = c.denylist.matcher.MatchTarget(target, path...)
+	return ruleIDs, denied && !c.anyAllowed(path)
 }
 
 // deniedAddr reports whether the denylist blocks an address, with the matching
-// rules. Addresses on the allowlist are exempt, and so are those of a name on the
-// allowlist, which owner can be at the end of a CNAME chain.
-func (c *answerChecker) deniedAddr(addr netip.Addr, owner string) (ruleIDs []uint32, denied bool) {
-	// Most addresses match no rule, so look at the names only if one does.
+// rules. The owner parameter is the name of the address record, which can be at the
+// end of a CNAME chain. Addresses on the allowlist are exempt.
+func (c *answerChecker) deniedAddr(addr netip.Addr, owner string, answer []dns.RR) (ruleIDs []uint32, denied bool) {
 	if denied, _ = c.denylist.matcher.MatchAddr(addr); !denied {
 		return nil, false
 	}
-	owner = normalizeName(owner)
-	denied, ruleIDs = c.denylist.matcher.MatchAddr(addr, c.name, owner)
-	if denied {
-		allowlist := c.plugin.loadAllowlist().matcher
-		if allowed, _ := allowlist.MatchAddr(addr); allowed {
-			return nil, false
-		}
-		if allowed, _ := allowlist.Match(owner); allowed {
-			return nil, false
+	path := c.pathTo(normalizeName(owner), answer)
+	denied, ruleIDs = c.denylist.matcher.MatchAddr(addr, path...)
+	if !denied || c.anyAllowed(path) {
+		return nil, false
+	}
+	allowed, _ := c.plugin.loadAllowlist().matcher.MatchAddr(addr)
+	return ruleIDs, !allowed
+}
+
+// pathTo returns name and all names that lead to it by the CNAME records in answer,
+// including the queried name. An exception for any of them must also apply to what
+// follows, as it does if a client queries that name directly.
+func (c *answerChecker) pathTo(name string, answer []dns.RR) []string {
+	path := []string{name}
+	for i := 0; i < len(path); i++ { // path grows in the loop
+		for _, rr := range answer {
+			cname, ok := rr.(*dns.CNAME)
+			if !ok || normalizeName(cname.Target) != path[i] {
+				continue
+			}
+			if owner := normalizeName(cname.Hdr.Name); !slices.Contains(path, owner) {
+				path = append(path, owner)
+			}
 		}
 	}
-	return ruleIDs, denied
+	// Plugins such as rewrite can disconnect the records from the queried name.
+	if !slices.Contains(path, c.name) {
+		path = append(path, c.name)
+	}
+	return path
+}
+
+// anyAllowed reports whether one of the names is on the allowlist.
+func (c *answerChecker) anyAllowed(names []string) bool {
+	allowlist := c.plugin.loadAllowlist().matcher
+	return slices.ContainsFunc(names, func(name string) bool {
+		allowed, _ := allowlist.Match(name)
+		return allowed
+	})
 }
 
 // addressesOf returns the IP addresses that a client may connect to because of rr.

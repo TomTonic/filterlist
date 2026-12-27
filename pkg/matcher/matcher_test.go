@@ -839,6 +839,13 @@ func TestMatchTarget(t *testing.T) {
 			})
 		}
 	}
+	m, err := CompileRules(rules, CompileOptions{Exceptions: true})
+	if err != nil {
+		t.Fatalf("CompileRules error: %v", err)
+	}
+	if matched, _ := m.MatchTarget("x.tracker.example", "cdn.example", "ok.shop.example"); matched {
+		t.Error("the exception for the second alias should apply")
+	}
 	var none *Matcher
 	if matched, _ := none.MatchTarget("x.example", "y.example"); matched {
 		t.Error("nil matcher should not match")

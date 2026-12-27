@@ -21,6 +21,9 @@ func TestIsStrictDNSQueryName(t *testing.T) {
 		{"accepts mixed case", "WWW.Example.COM.", true},
 		{"accepts 63-byte label", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com.", true},
 		{"accepts valid ace label", "xn--bcher-kva.example.", true},
+		{"accepts valid ace label in upper case", "XN--BCHER-KVA.example.", true},
+		{"accepts underscore label below ace label", "_dmarc.xn--bcher-kva.example.", true},
+		{"accepts label with hyphens in third and fourth place beside ace label", "r3---sn-abc.xn--bcher-kva.example.", true},
 		{"accepts dmarc underscore label", "_dmarc.example.com.", true},
 		{"accepts dns-sd service enumeration", "lb._dns-sd._udp.example.com.", true},
 		{"accepts srv style underscore labels", "_ldap._tcp.example.com.", true},
@@ -32,6 +35,7 @@ func TestIsStrictDNSQueryName(t *testing.T) {
 		{"rejects mid-label underscore", "a_b.example.com.", false},
 		{"rejects 64-byte label", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com.", false},
 		{"rejects name longer than 253 bytes", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com.", false},
+		{"rejects invalid ace label below valid one", "xn--garbage123456789.xn--bcher-kva.example.", false},
 		{"rejects invalid ace label", "xn--garbage123456789.example.com.", false},
 	}
 

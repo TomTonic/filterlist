@@ -1,6 +1,10 @@
 package filterlist
 
-import "golang.org/x/net/idna"
+import (
+	"strings"
+
+	"golang.org/x/net/idna"
+)
 
 const (
 	// maxStrictDNSNameLength is the maximum DNS name length in octets without
@@ -23,7 +27,7 @@ const (
 //
 // While scanning, the function also detects whether any label begins with the
 // ACE prefix "xn--". Only then does it perform an IDNA Lookup.ToUnicode conversion
-// to validate the punycode encoding. Names without an ACE-prefixed label
+// of these labels to validate the punycode encoding. Names without an ACE-prefixed label
 // return directly after the ASCII scan succeeds.
 //
 // When allowUnderscoreLabels is true, underscored labels per RFC 8553 (for
@@ -61,8 +65,23 @@ func isStrictDNSQueryName(qname string, allowUnderscoreLabels bool) bool {
 		return true
 	}
 
-	_, err := idna.Lookup.ToUnicode(qname[:end])
-	return err == nil
+	return validACELabels(qname[:end])
+}
+
+// validACELabels checks the punycode encoding of all labels with the ACE prefix.
+// It leaves out the other labels, because the IDNA rules for them are stricter than
+// those of the DNS: "_dmarc" and "r3---sn-abc" are common below and beside
+// internationalized names, but no valid IDNA labels.
+func validACELabels(name string) bool {
+	for label := range strings.SplitSeq(name, ".") {
+		if len(label) < len("xn--") || !strings.EqualFold(label[:len("xn--")], "xn--") {
+			continue
+		}
+		if _, err := idna.Lookup.ToUnicode(label); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // validateStrictDNSASCIIName validates RFC 1035 LDH syntax and length limits

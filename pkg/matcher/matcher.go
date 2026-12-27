@@ -476,21 +476,24 @@ func (m *Matcher) Match(input string) (matched bool, ruleIDs []uint32) {
 }
 
 // MatchTarget checks target like Match, but also applies the exceptions for
-// alias, the name whose CNAME record leads to target.
+// aliases, the names whose CNAME records lead to target.
 //
-// Both parameters should be domain names without trailing dot. The return values
+// All parameters should be domain names without trailing dot. The return values
 // are those of Match for target. A list that makes an exception for a name knows
 // what it points to: "@@||metrics.shop.example^" would be useless if a rule of
 // the same list blocked the target. As in Match, exceptions affect only rules of
-// their own list. Rules that match alias are not part of the result.
+// their own list. Rules that match an alias are not part of the result.
 //
-// Use it to check the answer to a query for alias that Match did not block.
-func (m *Matcher) MatchTarget(target, alias string) (matched bool, ruleIDs []uint32) {
+// Use it to check the answer to a query that Match did not block.
+func (m *Matcher) MatchTarget(target string, aliases ...string) (matched bool, ruleIDs []uint32) {
 	matched, ruleIDs = m.lookup(target)
 	if !matched || m.precedence == nil {
 		return matched, ruleIDs
 	}
-	ruleIDs = m.applyExceptions(m.withExceptionsFor(ruleIDs, alias))
+	for _, alias := range aliases {
+		ruleIDs = m.withExceptionsFor(ruleIDs, alias)
+	}
+	ruleIDs = m.applyExceptions(ruleIDs)
 	return len(ruleIDs) > 0, ruleIDs
 }
 
