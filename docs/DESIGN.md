@@ -229,7 +229,8 @@ Denylist directory:
   name is blocked if a blocking rule remains;
 - the RFC check and `deny_non_allowlisted` come first, so exceptions do not
   bypass them;
-- downloaded AdGuard or EasyList lists work without conversion.
+- downloaded AdGuard or EasyList lists work without conversion, but rules that
+  apply only to certain requests (`$third-party`, `$popup`) are skipped.
 
 Allowlist directory, default behavior:
 
@@ -581,7 +582,8 @@ snapshot and does not increase `compile_errors_total`.
 The current design explicitly does not attempt to support:
 
 - browser-side cosmetic rules;
-- request-type or first-party/third-party semantics;
+- request-type or first-party/third-party semantics, so rules with such modifiers
+  are skipped instead of being applied to the whole name;
 - URL path filtering;
 - full ABP or AdGuard modifier semantics;
 - recursive directory trees or remote list fetching inside the plugin.

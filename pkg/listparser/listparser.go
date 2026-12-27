@@ -18,7 +18,8 @@
 // Unsupported constructs (skipped; counted by reason in one warning per file,
 // and logged individually at debug level):
 //   - Non-network rules (##, #@#, #?#, #$#, $$, #%, ...)
-//   - Advanced modifiers that change rule semantics ($script, $domain=, etc.)
+//   - Modifiers that limit a rule to certain requests ($third-party, $popup,
+//     $script, $domain=, etc.)
 //   - Path-only rules without hostnames
 package listparser
 
@@ -431,8 +432,8 @@ func cutDomainComment(line string) string {
 
 // ruleIdentity builds the text by which a $badfilter rule names its target.
 // It compares rules as written, like AdGuard does, instead of by the canonical
-// pattern: "example.com" and "||example.com^" are different rules. Case, order,
-// spelling variants of modifiers, and $badfilter itself make no difference.
+// pattern: "example.com" and "||example.com^" are different rules. Case, the order
+// of modifiers, and $badfilter itself make no difference.
 func ruleIdentity(pattern, mods string, isAllow bool) string {
 	identity := pattern
 	// In regular expressions, \d and \D differ.
@@ -446,15 +447,9 @@ func ruleIdentity(pattern, mods string, isAllow bool) string {
 	var names []string
 	for _, name := range strings.Split(strings.ToLower(mods), ",") {
 		name = strings.TrimSpace(name)
-		switch name {
-		case "", "badfilter":
-			continue
-		case "1p", "~3p", "~third-party":
-			name = "first-party"
-		case "3p", "~1p", "~first-party":
-			name = "third-party"
+		if name != "" && name != "badfilter" {
+			names = append(names, name)
 		}
-		names = append(names, name)
 	}
 	if len(names) == 0 {
 		return identity
@@ -758,28 +753,27 @@ func hasModifier(mods, name string) bool {
 	return false
 }
 
-// containsUnsupportedModifier checks a modifier string for constructs we can't handle.
+// containsUnsupportedModifier reports whether a modifier limits a rule in a way that
+// a DNS query cannot show, such as the type of a request or the page that causes it.
+//
+// Such rules must not be applied to the whole name: "||sentry.io^$third-party" lets
+// users visit sentry.io, although other sites cannot load its scripts. AdGuard Home
+// and Pi-hole skip these rules as well.
 func containsUnsupportedModifier(mods string) bool {
-	parts := strings.Split(strings.ToLower(mods), ",")
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		// Strip the ABP negation prefix — at DNS level negation is meaningless,
-		// so ~third-party is treated like third-party (both are no-ops).
-		p = strings.TrimPrefix(p, "~")
-		// Modifiers that are no-ops for DNS-level domain filtering.
-		// Everything else is unsupported.
-		switch p {
-		case "important", "document", "all", "first-party", "1p", "third-party", "3p",
-			"match-case", "popup":
-			continue
+	page, popup := false, false
+	for _, name := range strings.Split(strings.ToLower(mods), ",") {
+		switch strings.TrimSpace(name) {
+		case "", "important", "match-case":
+		case "document", "all":
+			page = true // blocks visits of the site, and therefore its name
+		case "popup":
+			popup = true
 		default:
 			return true
 		}
 	}
-	return false
+	// Request types add up, so "$document,popup" blocks visits as well.
+	return popup && !page
 }
 
 // unsupportedNonNetworkMarkers lists substrings that identify cosmetic and scriptlet rules.

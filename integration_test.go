@@ -364,7 +364,8 @@ func TestRealWorldEasyListGermanyParseAndCompileSubset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseFile error: %v", err)
 	}
-	if len(rules) < 100 {
+	// Most domain rules of this browser list have $third-party and are skipped.
+	if len(rules) < 50 {
 		t.Fatalf("expected meaningful rule count from EasyList Germany example, got %d", len(rules))
 	}
 	if len(logger.warnings) == 0 {
@@ -376,7 +377,7 @@ func TestRealWorldEasyListGermanyParseAndCompileSubset(t *testing.T) {
 		"bd742.com",
 		"cpg-cdn.com",
 		"f11-ads.com",
-		"active-tracking.de",
+		"fantecio.com",
 	}
 	assertPatternsPresent(t, rules, wantPatterns)
 
@@ -393,7 +394,7 @@ func TestRealWorldEasyListGermanyParseAndCompileSubset(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"focus.de", "example.org", "safe.example.com"} {
+	for _, name := range []string{"active-tracking.de", "focus.de", "example.org", "safe.example.com"} {
 		matched, _ := m.Match(name)
 		if matched {
 			t.Errorf("expected compiled EasyList Germany subset not to match %q", name)

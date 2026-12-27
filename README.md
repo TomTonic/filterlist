@@ -120,7 +120,7 @@ Each list speaks only for itself: an `@@` rule in a denylist file cancels blocki
 - `||example.com` without `^` is treated like `||example.com^`. It does not match `example.com.au`, which AdGuard would block as well.
 - In hosts files and plain domain lists, `#` starts a comment, also at the end of a line.
 - `$important` gives a rule precedence within its denylist file, see [Filter Lists](#filter-lists).
-- These modifiers are accepted but have no effect: `$document`, `$all`, `$popup`, `$match-case`, `$first-party` (`$1p`), and `$third-party` (`$3p`).
+- These modifiers are accepted but have no effect: `$document`, `$all`, and `$match-case`. Rules with other modifiers are [skipped](#skipped-rules).
 
 ### Regular expressions
 
@@ -170,9 +170,11 @@ Rules that need more than the DNS name are skipped, not partially applied:
 |---|---|
 | Cosmetic, scriptlet, and HTML rules | `example.com##.banner`, `example.com#%#//scriptlet(...)`, `$$script[...]` |
 | Paths and URLs | `\|\|example.com/path^`, `/ads/banner` |
-| Other modifiers | `\|\|example.com^$script`, `\|\|example.com^$domain=example.org` |
+| Rules for certain requests only | `\|\|example.com^$third-party`, `\|\|example.com^$popup`, `\|\|example.com^$script`, `\|\|example.com^$domain=example.org` |
 | Regular expressions that cannot match a domain name or IP address | `/^https:\/\/ads\./`, `/^192\.0\.2\.1:443$/` |
 | Regular expressions with unsupported syntax or too many states | `/^(?!www)ads/`, `/(a\|b).{20}c/` |
+
+Lists for browsers, such as EasyList and EasyPrivacy, contain thousands of `$third-party` rules. These block a site's scripts on other sites, but not the site itself. A DNS server cannot tell the difference: applying `||sentry.io^$third-party` would make `sentry.io` unreachable. Lists made for DNS, such as the [AdGuard DNS filter](https://github.com/AdguardTeam/AdGuardSDNSFilter) or [HaGeZi's lists](https://github.com/hagezi/dns-blocklists), contain the rules that are safe to apply and are therefore the better choice. To apply all of them anyway, convert the list with [HostlistCompiler](https://github.com/AdguardTeam/HostlistCompiler#remove-modifiers).
 
 For each file, one warning counts the skipped rules by reason. To see the single rules, run `filterlist-check validate --verbose` or use the CoreDNS debug log.
 

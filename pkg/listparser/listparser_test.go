@@ -118,7 +118,7 @@ func TestParseLinePartialNames(t *testing.T) {
 	}{
 		{"opens the end after an anchored trailing dot", "||countly.", "countly.*"},
 		{"opens the end after a start anchor", "|countly.", "countly.*"},
-		{"keeps modifiers working", "||countly.$third-party", "countly.*"},
+		{"keeps modifiers working", "||countly.$important", "countly.*"},
 		{"keeps a trailing wildcard before the end marker", "||aan.amazon.*^", "aan.amazon.*"},
 		{"keeps a trailing wildcard after a letter", "||buzzer.xhamster*", "buzzer.xhamster*"},
 		{"keeps a trailing wildcard after a digit before the end marker", "||ads1*^", "ads1*"},
@@ -289,6 +289,10 @@ func TestParseLineReportsSkipReason(t *testing.T) {
 		{"||example.com/path^", skipPath},
 		{"://example.com/path", skipPath},
 		{"||example.com^$script", skipModifier},
+		{"||example.com^$third-party", skipModifier},
+		{"@@||example.com^$third-party", skipModifier},
+		{`/^ads\./$third-party`, skipModifier},
+		{"||example.com^$popup", skipModifier},
 		{"||example.com^$~badfilter", skipModifier},
 		{"example.com##.banner", skipNonNetwork},
 		{"192.168.1.5 nas.example.com", skipHostsIP},
@@ -491,7 +495,8 @@ func TestParseFileEasyListGermanyLogsUnsupportedNonNetworkRules(t *testing.T) {
 	assertContainsWarning(t, warnings, "unsupported non-network rule: ping-timeout.de#@##Advertisements")
 	assertContainsWarning(t, warnings, "unsupported modifier in rule: @@||windowspro.de^$~third-party,xmlhttprequest")
 	assertContainsPattern(t, rules, "adnx.de")
-	assertContainsPattern(t, rules, "active-tracking.de")
+	assertContainsWarning(t, warnings, "unsupported modifier in rule: ||active-tracking.de^$third-party")
+	assertNotContainsPattern(t, rules, "active-tracking.de")
 	assertContainsPattern(t, rules, "windows-pro.net")
 	assertNotContainsPattern(t, rules, "windowspro.de")
 	assertNotContainsPattern(t, rules, "ableitungsrechner.net")
@@ -591,14 +596,10 @@ func TestParseLineModifiersAllowed(t *testing.T) {
 		"||example.com^$important",
 		"||example.com^$document",
 		"||example.com^$all",
-		"||example.com^$first-party",
-		"||example.com^$third-party",
 		"||example.com^$important,document",
 		"||example.com^$match-case",
-		"||example.com^$popup",
-		"||example.com^$match-case,third-party",
-		"||example.com^$1p",
-		"||example.com^$3p",
+		"||example.com^$document,popup",
+		"||example.com^$popup,all",
 	}
 	for _, line := range allowed {
 		rule, err := ParseLine(line)
@@ -753,9 +754,7 @@ func TestParseFileAppliesBadfilter(t *testing.T) {
 		{"disables rule in other case", "||EXAMPLE.com^", "||example.com^$badfilter", true},
 		{"disables identical exception", "@@||example.com^", "@@||example.com^$badfilter", true},
 		{"disables wildcard rule", "||ads*.example.com^", "||ads*.example.com^$badfilter", true},
-		{"disables same modifiers in other order", "||example.com^$popup,important", "||example.com^$important,badfilter,popup", true},
-		{"disables modifier alias", "||example.com^$3p", "||example.com^$third-party,badfilter", true},
-		{"disables negated opposite", "||example.com^$~first-party", "||example.com^$third-party,badfilter", true},
+		{"disables same modifiers in other order", "||example.com^$document,important", "||example.com^$important,badfilter,document", true},
 		{"ignores empty modifier list", "||example.com^$", "||example.com^$badfilter", true},
 		{"keeps subdomain", "||ads.example.com^", "||example.com^$badfilter", false},
 		{"keeps parent domain", "||example.com^", "||ads.example.com^$badfilter", false},
@@ -763,7 +762,7 @@ func TestParseFileAppliesBadfilter(t *testing.T) {
 		{"keeps exception for block rule", "@@||example.com^", "||example.com^$badfilter", false},
 		{"keeps rule with more modifiers", "||example.com^$important", "||example.com^$badfilter", false},
 		{"keeps rule with fewer modifiers", "||example.com^", "||example.com^$important,badfilter", false},
-		{"keeps rule with other party", "||example.com^$first-party", "||example.com^$third-party,badfilter", false},
+		{"keeps rule with other modifier", "||example.com^$document", "||example.com^$all,badfilter", false},
 		{"keeps rule written differently", "||example.com^", "example.com$badfilter", false},
 		{"keeps hosts entry", "0.0.0.0 example.com", "||example.com^$badfilter", false},
 		{"keeps hosts entry without target", "0.0.0.0 example.com", "$badfilter", false},
@@ -827,34 +826,27 @@ func TestParseLineTrailingDollar(t *testing.T) {
 	}
 }
 
-// TestParseLineNegatedModifiers verifies that users get correct handling of negated modifiers in the filterlist parser.
-// Negated DNS-level no-op modifiers like $~third-party are explicitly accepted (the negation is meaningless at DNS level).
-// Truly unsupported modifiers are still rejected even when combined with accepted negated ones.
-func TestParseLineNegatedModifiers(t *testing.T) {
-	// Negated no-op modifiers should be accepted — at DNS level,
-	// ~third-party is as meaningless as third-party.
-	accepted := []string{
-		"||example.com^$~third-party",
-		"||example.com^$~document",
-		"||example.com^$~first-party,important",
-	}
-	for _, line := range accepted {
-		_, err := ParseLine(line)
-		if err != nil {
-			t.Errorf("ParseLine(%q) unexpected error: %v", line, err)
-		}
-	}
-
-	// Unsupported modifiers are still rejected.
-	unsupported := []string{
-		"||example.com^$~third-party,xmlhttprequest",
-		"||example.com^$script,domain=other.com",
-	}
-	for _, line := range unsupported {
-		_, err := ParseLine(line)
-		if err == nil || errors.Is(err, errSkip) {
-			t.Errorf("ParseLine(%q) expected non-skip error for unsupported modifier, got %v", line, err)
-		}
+// TestParseLineSkipsRulesForCertainRequests verifies that users can still visit
+// sites like sentry.io, whose scripts a browser list blocks only on other sites.
+//
+// This test covers the modifiers of the rule parser in the listparser package.
+//
+// It asserts that every spelling of modifiers for the requesting site or the type
+// of the request makes the rule unusable, also next to supported modifiers.
+func TestParseLineSkipsRulesForCertainRequests(t *testing.T) {
+	for _, modifiers := range []string{
+		"third-party", "3p", "~third-party", "~3p",
+		"first-party", "1p", "~first-party", "~1p",
+		"Third-Party", "popup", "~popup", "~document",
+		"important,third-party", "document,third-party", "match-case,popup", "popup,third-party",
+		"~third-party,xmlhttprequest", "script,domain=other.example",
+	} {
+		t.Run(modifiers, func(t *testing.T) {
+			line := "||example.com^$" + modifiers
+			if rule, err := ParseLine(line); err == nil || reasonOf(err) != skipModifier {
+				t.Errorf("ParseLine(%q) = %q, %v; want a modifier error", line, rule.Pattern, err)
+			}
+		})
 	}
 }
 
