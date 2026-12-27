@@ -51,6 +51,23 @@ func TestConfigWarnings(t *testing.T) {
 			wantCount: 0,
 		},
 		{
+			name:      "warns on check_cname without denylist",
+			cfg:       Config{MaxStates: 1000, CheckCNAME: true, AllowlistDir: "/allow"},
+			wantCount: 1,
+			wantMatch: "no denylist_dir",
+		},
+		{
+			name:      "warns on check_cname with deny_non_allowlisted",
+			cfg:       Config{MaxStates: 1000, CheckCNAME: true, DenyNonAllowlisted: true, AllowlistDir: "/allow", DenylistDir: "/deny"},
+			wantCount: 1,
+			wantMatch: "check_cname has no effect",
+		},
+		{
+			name:      "no check_cname warning with denylist",
+			cfg:       Config{MaxStates: 1000, CheckCNAME: true, DenylistDir: "/deny"},
+			wantCount: 0,
+		},
+		{
 			name:      "warns on both risky settings at once",
 			cfg:       Config{MaxStates: 0, DenyNonAllowlisted: true},
 			wantCount: 2,
@@ -621,5 +638,38 @@ func TestParseConfigRejectsInvalidMatcherMode(t *testing.T) {
 	_, err := parseConfig(c)
 	if err == nil {
 		t.Fatal("expected parseConfig error for invalid matcher_mode")
+	}
+}
+
+// TestParseConfigCheckCNAME verifies that operators can switch the check of
+// CNAME targets on and off, and that it is off unless they ask for it.
+//
+// This test covers the plugin Corefile parsing for the check_cname directive.
+//
+// It asserts the resulting Config.CheckCNAME value and an error for other values.
+func TestParseConfigCheckCNAME(t *testing.T) {
+	tests := []struct {
+		name      string
+		directive string
+		want      bool
+		wantErr   bool
+	}{
+		{"is off by default", "", false, false},
+		{"is enabled by on", "check_cname on", true, false},
+		{"is disabled by off", "check_cname off", false, false},
+		{"rejects other values", "check_cname maybe", false, true},
+		{"rejects a missing value", "check_cname", false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := caddy.NewTestController("dns", "filterlist {\n denylist_dir /tmp/bl\n "+tt.directive+"\n}")
+			cfg, err := parseConfig(c)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("parseConfig error = %v, want error: %v", err, tt.wantErr)
+			}
+			if err == nil && cfg.CheckCNAME != tt.want {
+				t.Errorf("CheckCNAME = %v, want %v", cfg.CheckCNAME, tt.want)
+			}
+		})
 	}
 }

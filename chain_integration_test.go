@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -41,7 +42,8 @@ func init() {
 	})
 }
 
-// chainStub answers every A query with 192.0.2.1 and counts the call.
+// chainStub answers every A query with 192.0.2.1 and counts the call. The name
+// alias.example is an alias of blocked.example.
 type chainStub struct{}
 
 func (chainStub) Name() string { return chainStubName }
@@ -55,6 +57,15 @@ func (chainStub) ServeDNS(_ context.Context, w dns.ResponseWriter, r *dns.Msg) (
 			Hdr: dns.RR_Header{Name: r.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
 			A:   net.IPv4(192, 0, 2, 1),
 		})
+	}
+	if r.Question[0].Name == "alias.example." {
+		for _, rr := range m.Answer {
+			rr.Header().Name = "blocked.example."
+		}
+		m.Answer = append([]dns.RR{&dns.CNAME{
+			Hdr:    dns.RR_Header{Name: "alias.example.", Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 300},
+			Target: "blocked.example.",
+		}}, m.Answer...)
 	}
 	if err := w.WriteMsg(m); err != nil {
 		return dns.RcodeServerFailure, err
@@ -76,8 +87,9 @@ var chainOrders = []struct {
 // and returns its address and the denylist directory. The plugin order is
 // "filterlist, cache, stub upstream", or "cache, filterlist, stub upstream"
 // when cacheFirst is set. The denylist contains blocked.example, is watched
-// with a short debounce, and the server is stopped via t.Cleanup.
-func startChainServer(t *testing.T, cacheFirst bool) (addr, denyDir string) {
+// with a short debounce, and the server is stopped via t.Cleanup. The optional
+// directives are added to the filterlist block.
+func startChainServer(t *testing.T, cacheFirst bool, directives ...string) (addr, denyDir string) {
 	t.Helper()
 	chainServerMu.Lock()
 	t.Cleanup(chainServerMu.Unlock)
@@ -103,8 +115,8 @@ func startChainServer(t *testing.T, cacheFirst bool) (addr, denyDir string) {
 	caddy.Quiet, dnsserver.Quiet = true, true
 	chainStubCalls.Store(0)
 
-	corefile := fmt.Sprintf(".:0 {\n bind 127.0.0.1\n cache\n filterlist {\n  denylist_dir %s\n  ttl 60\n  debounce 50ms\n }\n %s\n}\n",
-		dir, chainStubName)
+	corefile := fmt.Sprintf(".:0 {\n bind 127.0.0.1\n cache\n filterlist {\n  denylist_dir %s\n  ttl 60\n  debounce 50ms\n  %s\n }\n %s\n}\n",
+		dir, strings.Join(directives, "\n  "), chainStubName)
 	instance, err := caddy.Start(caddy.CaddyfileInput{
 		Filepath:       "Corefile",
 		Contents:       []byte(corefile),
@@ -378,4 +390,38 @@ func waitForProbeBlocked(t *testing.T, addr string) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatal("reloaded denylist never became active")
+}
+
+// TestChainBlocksAliasOfBlockedName verifies that a user does not reach a blocked
+// name through an alias, neither on the first lookup nor from the cache.
+//
+// It belongs to the CoreDNS integration of filterlist: with check_cname on, the
+// plugin replaces an answer that the cache plugin may hold or store.
+//
+// For both plugin orders, it queries alias.example twice and expects NXDOMAIN
+// without the upstream records, while ok.example is still answered.
+func TestChainBlocksAliasOfBlockedName(t *testing.T) {
+	for _, order := range chainOrders {
+		t.Run(order.name, func(t *testing.T) {
+			addr, _ := startChainServer(t, order.cacheFirst, "check_cname on")
+			waitForBlock(t, addr)
+
+			q := new(dns.Msg)
+			q.SetQuestion("alias.example.", dns.TypeA)
+			for _, attempt := range []string{"first", "second"} {
+				resp := exchange(t, addr, q.Copy())
+				if resp.Rcode != dns.RcodeNameError || len(resp.Answer) != 0 {
+					t.Errorf("%s lookup: got %v, want NXDOMAIN without answer", attempt, resp)
+				}
+			}
+			if got := chainStubCalls.Load(); got != 1 {
+				t.Errorf("upstream was called %d times, want 1", got)
+			}
+
+			q.SetQuestion("ok.example.", dns.TypeA)
+			if resp := exchange(t, addr, q); resp.Rcode != dns.RcodeSuccess || len(resp.Answer) != 1 {
+				t.Errorf("ok.example: got %v, want the upstream answer", resp)
+			}
+		})
+	}
 }

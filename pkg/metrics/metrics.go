@@ -20,6 +20,9 @@ const (
 	ResultForwarded = "forwarded"
 	// ResultBlockedDenylist marks a query blocked by the denylist matcher.
 	ResultBlockedDenylist = "blocked_denylist"
+	// ResultBlockedCNAME marks a query whose answer was blocked, because a CNAME
+	// record in it points to a name on the denylist.
+	ResultBlockedCNAME = "blocked_cname"
 	// ResultBlockedRFC marks a query blocked by the RFC 1035 / IDNA name check.
 	ResultBlockedRFC = "blocked_rfc"
 	// ResultBlockedUnlisted marks a query blocked by the deny_non_allowlisted policy.
@@ -34,6 +37,7 @@ var allResults = []string{
 	ResultAllowlisted,
 	ResultForwarded,
 	ResultBlockedDenylist,
+	ResultBlockedCNAME,
 	ResultBlockedRFC,
 	ResultBlockedUnlisted,
 }
@@ -103,7 +107,7 @@ func NewRegistryWith(reg prometheus.Registerer) *Registry {
 			Namespace: "coredns",
 			Subsystem: "filterlist",
 			Name:      "queries_total",
-			Help:      "Total number of DNS queries handled, by result (allowlisted, forwarded, blocked_denylist, blocked_rfc, blocked_unlisted).",
+			Help:      "Total number of DNS queries handled, by result (allowlisted, forwarded, blocked_denylist, blocked_cname, blocked_rfc, blocked_unlisted).",
 		}, []string{"result"}),
 		MatchDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: "coredns",

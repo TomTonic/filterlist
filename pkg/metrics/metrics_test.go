@@ -172,6 +172,7 @@ func TestQueriesResultLabels(t *testing.T) {
 		ResultAllowlisted,
 		ResultForwarded,
 		ResultBlockedDenylist,
+		ResultBlockedCNAME,
 		ResultBlockedRFC,
 		ResultBlockedUnlisted,
 	}

@@ -357,6 +357,42 @@ func compileGroups(groups []patternGroup, opts CompileOptions) ([]groupDFA, erro
 // acceptance at DNS label boundaries, or to [automaton.DFA.MatchSuffix] for
 // patterns with a leading '*'.
 func (m *Matcher) Match(input string) (matched bool, ruleIDs []uint32) {
+	matched, ruleIDs = m.lookup(input)
+	if matched && m.precedence != nil {
+		ruleIDs = m.applyExceptions(ruleIDs)
+		matched = len(ruleIDs) > 0
+	}
+	return matched, ruleIDs
+}
+
+// MatchTarget checks target like Match, but also applies the exceptions for
+// alias, the name whose CNAME record leads to target.
+//
+// Both parameters should be domain names without trailing dot. The return values
+// are those of Match for target. A list that makes an exception for a name knows
+// what it points to: "@@||metrics.shop.example^" would be useless if a rule of
+// the same list blocked the target. As in Match, exceptions affect only rules of
+// their own list. Rules that match alias are not part of the result.
+//
+// Use it to check the answer to a query for alias that Match did not block.
+func (m *Matcher) MatchTarget(target, alias string) (matched bool, ruleIDs []uint32) {
+	matched, ruleIDs = m.lookup(target)
+	if !matched || m.precedence == nil {
+		return matched, ruleIDs
+	}
+	ruleIDs = slices.Clone(ruleIDs) // may be shared
+	_, aliasIDs := m.lookup(alias)
+	for _, id := range aliasIDs {
+		if m.precedence[id].exception {
+			ruleIDs = append(ruleIDs, id)
+		}
+	}
+	ruleIDs = m.applyExceptions(ruleIDs)
+	return len(ruleIDs) > 0, ruleIDs
+}
+
+// lookup returns all rules that match input, including exceptions.
+func (m *Matcher) lookup(input string) (matched bool, ruleIDs []uint32) {
 	if m == nil {
 		return false, nil
 	}
@@ -382,10 +418,6 @@ func (m *Matcher) Match(input string) (matched bool, ruleIDs []uint32) {
 
 	if matched && len(m.anchors) > 0 {
 		ruleIDs = m.dropUnanchored(input, ruleIDs)
-		matched = len(ruleIDs) > 0
-	}
-	if matched && m.precedence != nil {
-		ruleIDs = m.applyExceptions(ruleIDs)
 		matched = len(ruleIDs) > 0
 	}
 	return matched, ruleIDs

@@ -139,6 +139,13 @@ func configWarnings(cfg *Config) []string {
 		warnings = append(warnings, "filterlist configured with deny_non_allowlisted but no allowlist_dir; every query will be blocked")
 	}
 
+	if cfg.CheckCNAME && cfg.DenylistDir == "" {
+		warnings = append(warnings, "filterlist configured with check_cname but no denylist_dir; it has no effect")
+	}
+	if cfg.CheckCNAME && cfg.DenyNonAllowlisted {
+		warnings = append(warnings, "filterlist configured with check_cname and deny_non_allowlisted; check_cname has no effect, because only allowlisted names are forwarded")
+	}
+
 	return warnings
 }
 
@@ -234,6 +241,12 @@ func parseDirective(c *caddy.Controller, cfg *Config) error {
 			return err
 		}
 		cfg.StrictRFCNames = enabled
+	case "check_cname":
+		enabled, err := parseBool(c, "check_cname")
+		if err != nil {
+			return err
+		}
+		cfg.CheckCNAME = enabled
 	case "matcher_mode":
 		value, err := nextArgValue(c)
 		if err != nil {
