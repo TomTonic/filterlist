@@ -156,7 +156,7 @@ func waitForBlock(t *testing.T, addr string) {
 		q := new(dns.Msg)
 		q.SetQuestion("blocked.example.", dns.TypeTXT) // TXT is never cached as a positive stub answer.
 		q.Question[0].Qclass = dns.ClassINET
-		if resp := exchange(t, addr, q); resp.Rcode == dns.RcodeNameError || len(resp.Ns) > 0 {
+		if resp := exchange(t, addr, q); resp.Rcode == dns.RcodeNameError || resp.Rcode == dns.RcodeRefused || len(resp.Ns) > 0 {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -423,5 +423,78 @@ func TestChainBlocksAliasOfBlockedName(t *testing.T) {
 				t.Errorf("ok.example: got %v, want the upstream answer", resp)
 			}
 		})
+	}
+}
+
+// TestChainSendsOneAnswerPerBlockedQuery verifies that a user whose query is
+// blocked receives exactly one answer, whichever block action is configured.
+//
+// It belongs to the CoreDNS integration of filterlist: for some response codes,
+// including REFUSED, the CoreDNS server sends an answer of its own unless the
+// plugin reports that it has already answered.
+//
+// For each action, it sends one UDP query for a denied name and one for an alias
+// of it, and expects the configured response code and no second datagram.
+func TestChainSendsOneAnswerPerBlockedQuery(t *testing.T) {
+	tests := []struct {
+		action string
+		rcode  int
+	}{
+		{"nxdomain", dns.RcodeNameError},
+		{"nullip", dns.RcodeSuccess},
+		{"refuse", dns.RcodeRefused},
+	}
+	for _, tt := range tests {
+		t.Run(tt.action, func(t *testing.T) {
+			addr, _ := startChainServer(t, false, "action "+tt.action, "check_cname on")
+			waitForBlock(t, addr)
+
+			for _, name := range []string{"blocked.example.", "alias.example."} {
+				answers := collectAnswers(t, addr, name)
+				if len(answers) != 1 {
+					t.Errorf("%s: got %d answers, want 1", name, len(answers))
+				}
+				for _, answer := range answers {
+					if answer.Rcode != tt.rcode {
+						t.Errorf("%s: rcode = %s, want %s", name, dns.RcodeToString[answer.Rcode], dns.RcodeToString[tt.rcode])
+					}
+				}
+			}
+		})
+	}
+}
+
+// collectAnswers sends one A query for name and returns every datagram that
+// comes back. dns.Client cannot be used, because it stops at the first answer.
+func collectAnswers(t *testing.T, addr, name string) []*dns.Msg {
+	t.Helper()
+	conn, err := dns.DialTimeout("udp", addr, 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial %s: %v", addr, err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	q := new(dns.Msg)
+	q.SetQuestion(name, dns.TypeA)
+	if err := conn.WriteMsg(q); err != nil {
+		t.Fatalf("send query for %s: %v", name, err)
+	}
+
+	var answers []*dns.Msg
+	wait := 3 * time.Second
+	for {
+		if err := conn.SetReadDeadline(time.Now().Add(wait)); err != nil {
+			t.Fatalf("set read deadline: %v", err)
+		}
+		answer, err := conn.ReadMsg()
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return answers
+		}
+		if err != nil {
+			t.Fatalf("read answer for %s: %v", name, err)
+		}
+		answers = append(answers, answer)
+		wait = 200 * time.Millisecond // A second answer would follow immediately.
 	}
 }
