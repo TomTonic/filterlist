@@ -81,9 +81,9 @@ func (md *intermediateDFA) stateTrans(state int) []uint32 {
 // NFA states without allocating fresh slices on each call.
 //
 // The activeLiteralMask is a 64-bit bitmask tracking which alphabet slots
-// have at least one literal target. Because AlphabetSize == 39 < 64, every
+// have at least one literal target. Because AlphabetSize == 40 < 64, every
 // slot fits in one uint64, and iterating only set bits avoids scanning all
-// 39 slots when most are empty.
+// 40 slots when most are empty.
 type subsetTransitionScratch struct {
 	activeLiteralMask uint64
 	literalTargets    [AlphabetSize][]uint32
@@ -115,6 +115,15 @@ func (s *subsetTransitionScratch) collect(n *nfa, states []uint32) {
 			idx := int(state.literalIndex)
 			s.activeLiteralMask |= uint64(1) << idx
 			s.literalTargets[idx] = append(s.literalTargets[idx], state.literalTo)
+		}
+		if state.hasClassTransition() {
+			class := n.classes[state.anyDNSTo]
+			s.activeLiteralMask |= class
+			for class != 0 {
+				idx := bits.TrailingZeros64(class)
+				class &= class - 1
+				s.literalTargets[idx] = append(s.literalTargets[idx], state.literalTo)
+			}
 		}
 		if state.hasAnyDNSTransition() {
 			s.wildcardTargets = append(s.wildcardTargets, state.anyDNSTo)

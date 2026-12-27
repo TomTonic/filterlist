@@ -8,12 +8,13 @@
 //   - Start anchors: "|example.com^", which excludes subdomains
 //   - Partial names: "||countly.", "||countly-", "-ads1.", ".example.com^", "-ads.example.com^"
 //   - Hosts entries: "0.0.0.0 example.com", "127.0.0.1 example.com"
+//   - Regular expressions: "/^ads[0-9]+\./", unless they are too complex, cannot
+//     match a domain name, or use lookarounds, backreferences, or word boundaries
 //   - $badfilter rules, which disable another rule of the same file and match
 //     nothing themselves
 //
 // Unsupported constructs (skipped; counted by reason in one warning per file,
 // and logged individually at debug level):
-//   - Regular expressions: "/^ads[0-9]+\./"
 //   - Non-network rules (##, #@#, #?#, #$#, $$, #%, ...)
 //   - Advanced modifiers that change rule semantics ($script, $domain=, etc.)
 //   - Path-only rules without hostnames
@@ -31,6 +32,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/TomTonic/filterlist/pkg/regexnfa"
 	"golang.org/x/net/idna"
 )
 
@@ -45,6 +47,11 @@ const (
 	maxDNSNameLength = 253
 	// maxDNSLabelLength follows RFC host label length limits.
 	maxDNSLabelLength = 63
+	// maxRegexStates bounds the DFA states that one regular expression may need on
+	// its own. Rules in public lists need up to about 100; an expression such as
+	// "(a|b).{20}c" needs more than a million and would make the compile of the
+	// whole directory fail.
+	maxRegexStates = 2000
 )
 
 // Rule represents one canonicalized filter entry ready for compilation.
@@ -53,7 +60,11 @@ type Rule struct {
 	// It uses a restricted subset: literal chars, '*' for wildcard sequences,
 	// '.' for literal dot. It matches a complete name and, unless StartAnchored
 	// is set, also the subdomains of such a name.
+	// If Regex is true, it is a regular expression without its delimiters.
 	Pattern string
+	// Regex is true if Pattern is a regular expression, which is searched anywhere
+	// in the name and in which upper and lower case are the same.
+	Regex bool
 	// StartAnchored is true if Pattern must match from the beginning of the
 	// name ("|example.com^"), so that subdomains do not match.
 	StartAnchored bool
@@ -71,6 +82,17 @@ type Rule struct {
 	// canonical order. A $badfilter rule disables the rules whose identity equals
 	// its target. It is empty for hosts entries, which $badfilter cannot name.
 	identity string
+}
+
+// DisplayPattern returns the pattern for log messages and reports.
+//
+// Regular expressions are enclosed in slashes, as in a filter list; all other
+// patterns are returned in their canonical form.
+func (r *Rule) DisplayPattern() string {
+	if r.Regex {
+		return "/" + r.Pattern + "/"
+	}
+	return r.Pattern
 }
 
 // Logger is the minimal logging sink required by the parser.
@@ -192,7 +214,8 @@ type skipReason string
 // Reasons for skipping a rule, worded for the log.
 const (
 	skipNonNetwork  skipReason = "cosmetic or scriptlet rule"
-	skipRegex       skipReason = "regular expression"
+	skipRegex       skipReason = "unsupported regular expression"
+	skipRegexNoName skipReason = "regular expression for URLs or addresses with port"
 	skipModifier    skipReason = "unsupported modifier"
 	skipPath        skipReason = "path-based rule"
 	skipHostsIP     skipReason = "hosts entry with other address"
@@ -274,7 +297,7 @@ var errSkip = errors.New("skip")
 // returned Rule contains the normalized domain pattern and allow/deny flag when
 // parsing succeeds. ParseLine returns errSkip for comments and blank lines and
 // returns a descriptive error for unsupported modifiers, path-based rules,
-// invalid pattern characters, or $badfilter rules, which match nothing
+// unsuitable regular expressions, invalid pattern characters, or $badfilter rules, which match nothing
 // themselves. Callers normally use ParseLine inside ParseFile
 // or fuzz and unit tests that exercise individual rule forms.
 func ParseLine(line string) (Rule, error) {
@@ -293,8 +316,8 @@ func ParseLine(line string) (Rule, error) {
 	}
 
 	// Regular expressions may contain any of the markers checked below.
-	if isRegexRule(line) {
-		return Rule{}, skipf(skipRegex, "regular expression not supported: %s", truncate(line))
+	if expr, modifiers, isAllow, ok := cutRegexRule(line); ok {
+		return parseRegexRule(expr, modifiers, isAllow)
 	}
 
 	if containsUnsupportedNonNetworkMarker(line) {
@@ -361,7 +384,11 @@ func ParseLine(line string) (Rule, error) {
 // pattern: "example.com" and "||example.com^" are different rules. Case, order,
 // spelling variants of modifiers, and $badfilter itself make no difference.
 func ruleIdentity(pattern, mods string, isAllow bool) string {
-	identity := strings.ToLower(pattern)
+	identity := pattern
+	// In regular expressions, \d and \D differ.
+	if !strings.HasPrefix(pattern, "/") {
+		identity = strings.ToLower(pattern)
+	}
 	if isAllow {
 		identity = "@@" + identity
 	}
@@ -386,11 +413,51 @@ func ruleIdentity(pattern, mods string, isAllow bool) string {
 	return identity + "$" + strings.Join(slices.Compact(names), ",")
 }
 
-// isRegexRule reports whether line is a rule of the form /regex/, optionally
-// with an exception prefix or modifiers.
-func isRegexRule(line string) bool {
-	rest, ok := strings.CutPrefix(strings.TrimPrefix(line, "@@"), "/")
-	return ok && (strings.HasSuffix(rest, "/") || strings.Contains(rest, "/$"))
+// cutRegexRule splits a rule of the form /regex/, optionally with an exception
+// prefix or modifiers. The result ok is false if line is another kind of rule.
+func cutRegexRule(line string) (expr, modifiers string, isAllow, ok bool) {
+	rest, isAllow := strings.CutPrefix(line, "@@")
+	rest, ok = strings.CutPrefix(rest, "/")
+	if !ok {
+		return "", "", false, false
+	}
+	if expr, ok = strings.CutSuffix(rest, "/"); ok {
+		return expr, "", isAllow, true
+	}
+	if i := strings.LastIndex(rest, "/$"); i >= 0 {
+		return rest[:i], rest[i+len("/$"):], isAllow, true
+	}
+	return "", "", false, false
+}
+
+// parseRegexRule creates the rule for a regular expression. Expressions that the
+// matcher cannot use are rejected here, so that they do not affect other rules.
+func parseRegexRule(expr, modifiers string, isAllow bool) (Rule, error) {
+	identity := ruleIdentity("/"+expr+"/", modifiers, isAllow)
+	if hasModifier(modifiers, "badfilter") {
+		return Rule{}, &badfilterError{target: identity}
+	}
+	if containsUnsupportedModifier(modifiers) {
+		return Rule{}, skipf(skipModifier, "unsupported modifier in rule: %s", truncate(identity))
+	}
+	nfa, err := regexnfa.Parse(expr)
+	if err == nil {
+		err = nfa.Check(maxRegexStates)
+	}
+	if err != nil {
+		reason := skipRegex
+		if errors.Is(err, regexnfa.ErrNoName) {
+			reason = skipRegexNoName
+		}
+		return Rule{}, skipf(reason, "/%s/: %w", truncate(expr), err)
+	}
+	return Rule{
+		Pattern:   expr,
+		Regex:     true,
+		IsAllow:   isAllow,
+		Important: hasModifier(modifiers, "important"),
+		identity:  identity,
+	}, nil
 }
 
 // errNotHosts signals that a line is not in hosts-file format.

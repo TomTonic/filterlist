@@ -2,19 +2,19 @@ package automaton
 
 // AlphabetSize is the number of distinct characters in the DNS transition
 // alphabet: the 26 lowercase letters (a-z), 10 digits (0-9), hyphen ('-'),
-// dot ('.'), and underscore ('_'), which names such as _dmarc.example.com
-// contain (RFC 8553).
+// dot ('.'), underscore ('_'), which names such as _dmarc.example.com
+// contain (RFC 8553), and colon (':'), which IPv6 addresses contain.
 //
 // Every runtime transition row and every intermediate state during
 // compilation is sized to exactly AlphabetSize slots, so changing this
-// constant reshapes the entire automaton. The value 39 keeps each
+// constant reshapes the entire automaton. The value 40 keeps each
 // transition row small and dense, which helps the DFA's flat tables remain
 // cache-friendly.
-const AlphabetSize = 39
+const AlphabetSize = 40
 
 // noAlphabetIndex is the sentinel returned by [runeToIndex] for characters
 // outside the DNS alphabet. Using 0xFF avoids collision with valid indexes
-// (0–38) while remaining a single-byte constant for cheap comparisons.
+// (0–39) while remaining a single-byte constant for cheap comparisons.
 const noAlphabetIndex byte = 0xFF
 
 // noTransitionState is the uint32 sentinel that marks "no transition" in the
@@ -24,7 +24,7 @@ const noAlphabetIndex byte = 0xFF
 const noTransitionState uint32 = 0xFFFFFFFF
 
 // dnsAlphabet lists all valid DNS characters in transition-index order.
-// Index 0–25 = 'a'–'z', 26–35 = '0'–'9', 36 = '-', 37 = '.', 38 = '_'.
+// Index 0–25 = 'a'–'z', 26–35 = '0'–'9', 36 = '-', 37 = '.', 38 = '_', 39 = ':'.
 var dnsAlphabet [AlphabetSize]rune
 
 func init() {
@@ -35,7 +35,7 @@ func init() {
 
 // runeToIndex maps a DNS character to its transition-array index.
 //
-// The r parameter must be a lowercase DNS character (a-z, 0-9, '-', '.', or '_').
+// The r parameter must be a lowercase DNS character (a-z, 0-9, '-', '.', '_', or ':').
 // Returns a byte in [0, [AlphabetSize]) for valid characters, or
 // [noAlphabetIndex] (0xFF) for anything outside the alphabet.
 //
@@ -54,6 +54,8 @@ func runeToIndex(r rune) byte {
 		return 37
 	case r == '_':
 		return 38
+	case r == ':':
+		return 39
 	default:
 		return noAlphabetIndex
 	}
@@ -76,6 +78,8 @@ func indexToRune(i int) rune {
 		return '.'
 	case i == 38:
 		return '_'
+	case i == 39:
+		return ':'
 	default:
 		return -1
 	}

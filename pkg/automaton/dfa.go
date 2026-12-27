@@ -1,5 +1,7 @@
 package automaton
 
+import "slices"
+
 // byteIndex maps ASCII byte values to alphabet indices for fast backward
 // iteration in [DFA.MatchDomain]. Using a 256-byte lookup table avoids the
 // switch ladder and rune conversion overhead of [runeToIndex] in the hot loop.
@@ -21,6 +23,7 @@ func init() {
 	byteIndex['-'] = 36
 	byteIndex['.'] = 37
 	byteIndex['_'] = 38
+	byteIndex[':'] = 39
 }
 
 type ruleSpan struct {
@@ -112,6 +115,49 @@ func (d *DFA) Match(input string) (matched bool, ruleIDs []uint32) {
 		return true, d.ruleIDsForState(off / AlphabetSize)
 	}
 	return false, nil
+}
+
+// MatchPrefix checks whether the DFA accepts the beginning of input, and returns
+// the rule IDs of all patterns that do so at any position.
+//
+// The input parameter should be a DNS domain name or the text form of an IP
+// address; case is ignored. Reading stops at a character outside the alphabet or
+// when no pattern can match any more. The caller must not modify the returned
+// slice. A nil or empty DFA always returns (false, nil).
+//
+// Use it for regular expressions that are open at their end, see [regexnfa.Shape].
+func (d *DFA) MatchPrefix(input string) (matched bool, ruleIDs []uint32) {
+	if d == nil || len(d.accept) == 0 {
+		return false, nil
+	}
+	matched, ruleIDs = d.startResult()
+	shared := true // ruleIDs still belongs to the DFA
+	off := d.startOffset
+	for i := range len(input) {
+		idx := byteIndex[input[i]]
+		if idx == noAlphabetIndex {
+			break
+		}
+		p := d.trans[off+int(idx)]
+		if p == noTransitionState {
+			break
+		}
+		off = int(p & transOffsetMask)
+		if p&transAcceptBit == 0 {
+			continue
+		}
+		ids := d.ruleIDsForState(off / AlphabetSize)
+		if !matched {
+			matched, ruleIDs = true, ids
+			continue
+		}
+		if shared {
+			ruleIDs = slices.Clone(ruleIDs)
+			shared = false
+		}
+		ruleIDs = appendUniqueIDs(ruleIDs, ids)
+	}
+	return matched, ruleIDs
 }
 
 // MatchDomain checks whether the DFA — compiled from reversed patterns —

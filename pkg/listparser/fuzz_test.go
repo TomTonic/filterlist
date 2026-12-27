@@ -28,6 +28,8 @@ func FuzzParseLine(f *testing.F) {
 		"||example.com^$popup",
 		"# comment with ## inside",
 		"/ads/banner",
+		`/^ads[0-9]+\./`,
+		`@@/(^|\.)x$/$important`,
 		"",
 		"   ",
 		"@@example.com",

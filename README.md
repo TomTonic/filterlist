@@ -119,6 +119,17 @@ Each list speaks only for itself: an `@@` rule in a denylist file cancels blocki
 - `$important` gives a rule precedence within its denylist file, see [Filter Lists](#filter-lists).
 - These modifiers are accepted but have no effect: `$document`, `$all`, `$popup`, `$match-case`, `$first-party` (`$1p`), and `$third-party` (`$3p`).
 
+### Regular expressions
+
+A rule between two slashes is a regular expression: `/^ads[0-9]+\./` matches `ads1.example.com`, but not `myads1.example.com`.
+
+- Without `^` and `$`, an expression matches anywhere in the name: `/ads/` also matches `downloads.example.com`.
+- Upper and lower case are the same.
+- The syntax is that of [Go's `regexp` package](https://pkg.go.dev/regexp/syntax), without the word boundaries `\b` and `\B`. It has no lookarounds and no backreferences.
+- `@@`, `$important`, and `$badfilter` work as for other rules.
+
+Regular expressions are compiled into DFAs (state machines), so a lookup takes a similar time for one expression as for many. An expression that would need too many states, such as `/(a|b).{20}c/`, is skipped.
+
 ### Disabling rules with `$badfilter`
 
 A rule with `$badfilter` matches nothing itself. It disables the rules of the same file that are identical apart from this modifier: `||example.com^$badfilter` disables `||example.com^`.
@@ -138,7 +149,8 @@ Rules that need more than the DNS name are skipped, not partially applied:
 | Cosmetic, scriptlet, and HTML rules | `example.com##.banner`, `example.com#%#//scriptlet(...)`, `$$script[...]` |
 | Paths and URLs | `\|\|example.com/path^`, `/ads/banner` |
 | Other modifiers | `\|\|example.com^$script`, `\|\|example.com^$domain=example.org` |
-| Regular expressions | `/^ads[0-9]+\./` |
+| Regular expressions that cannot match a domain name | `/^https:\/\/ads\./`, `/^192\.0\.2\.1:443$/` |
+| Regular expressions with unsupported syntax or too many states | `/^(?!www)ads/`, `/(a\|b).{20}c/` |
 
 For each file, one warning counts the skipped rules by reason. To see the single rules, run `filterlist-check validate --verbose` or use the CoreDNS debug log.
 
@@ -196,7 +208,7 @@ Some trackers hide behind a name of the visited site: `metrics.shop.example` is 
 
 If a compile fails, the previous rules stay active. At startup, there are no previous rules, so nothing from that directory is applied.
 
-`matcher_mode hybrid` keeps plain domains in a hash map and compiles only wildcard rules into DFAs (state machines). `matcher_mode dfa` compiles all rules into DFAs. With the bundled sample lists, this made lookups about a fifth faster, but compiling took about 5 s instead of 0.5 s. It is not suitable for very large lists: the three lists mentioned above need about 4 million states and almost 5 GB of memory.
+`matcher_mode hybrid` keeps plain domains in a hash map and compiles only wildcard rules and regular expressions into DFAs (state machines). `matcher_mode dfa` compiles all rules into DFAs. With the bundled sample lists, this made lookups about a fifth faster, but compiling took about 5 s instead of 0.5 s. It is not suitable for very large lists: the three lists mentioned above need about 4 million states and almost 5 GB of memory.
 
 ## Query Flow
 
